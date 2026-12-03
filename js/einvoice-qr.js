@@ -6,7 +6,7 @@
  *     總計額 8（十六進位）、買方統編 8、賣方統編 8、加密驗證資訊 24；之後是「:」分隔的營業人自行使用區、
  *     本碼品目筆數、發票總品目筆數、中文編碼（0 Big5／1 UTF-8／2 Base64）、再接「品名:數量:單價」。
  *   右邊：以「**」開頭，接續其餘品項「品名:數量:單價」。
- * 這支程式負責：從圖片或 PDF 找出 QR code（先用 jsQR，沒找齊左右兩個再用 zxing；兩者都從 CDN 載入）→ 解析 → 對帳（品項合計是否等於發票總計）。
+ * 這支程式負責：從圖片或 PDF 找出 QR code（先用 zxing，沒讀到發票再用 jsQR，看得到 QR 卻解不出來才用強化讀取；兩個解碼器都從 CDN 載入）→ 解析 → 對帳（品項合計是否等於發票總計）。
  * QR 沒有賣方名稱，網頁會再用賣方統編去查廠商名稱。
  */
 (function (root, factory) {
@@ -16,10 +16,11 @@
 })(typeof window !== 'undefined' ? window : globalThis, function (root) {
   'use strict';
   var JSQR_URL = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';
-  // 第二道解碼器（zxing-cpp 的 WebAssembly 版）：jsQR 讀不到時才載入，約 1MB。實測手機拍的發票照片，
-  // 左邊那個密度較高的 QR code jsQR 讀不到，zxing 放大 2 倍後讀得到
+  // zxing（zxing-cpp 的 WebAssembly 版，約 1MB，載入一次之後瀏覽器會快取）：2026-12-03 起改成第一道解碼器。實測手機拍的發票照片，
+  // 左邊那個密度較高的 QR code jsQR 常常讀不到（或讀到卻掉品項），zxing 讀得到，而且 3000×4000 的照片整圈只要 0.1～0.2 秒
   var ZXING_BASE = 'https://cdn.jsdelivr.net/npm/zxing-wasm@3.0.3/dist/';
-  var JSQR_BUDGET_MS = 6000; // jsQR 最多花這麼久（至少會跑完第一輪），超過就換 zxing
+  var JSQR_BUDGET_MS = 6000; // jsQR 最多花這麼久（至少會跑完第一輪），超過就不跑剩下的輪次（zxing 已經先掃過了）
+  var JSQR_BUDGET_NOTHING_MS = 1200; // zxing 一個能解的 QR code 都沒讀到時，jsQR 只給這麼久（第一輪一定跑）
 
   // ---------- 解析 ----------
   function asBytes(x) {
@@ -284,16 +285,16 @@
     }
     c.width = c.height = 0;
   }
-  // 第二道：zxing。同樣由粗到細，放大一律用整數倍；找齊（左＋右）就停
+  // 第一道：zxing。由粗到細，放大一律用整數倍；找齊（左＋右）或 done() 說夠了就停
   async function scanWithZXing(canvas, found, done) {
     var Z = await ensureZXing(), W = canvas.width, H = canvas.height, S = Math.max(W, H);
     // 原始像素（長邊超過 4000 才縮）→ 小圖放大 2 倍 → 大圖切四塊 → 中間橫帶。每一輪先用預設的區域二值化，
     // 沒找齊再用全域直方圖二值化（實測有些照片只有其中一種讀得到）
-    var base = S > 4000 ? 4000 / S : 1, passes = [[0, 0, W, H, base]];
-    if (S <= 2000) passes.push([0, 0, W, H, 2]);
-    else [[0, 0], [0.4, 0], [0, 0.4], [0.4, 0.4]].forEach(function (o) { passes.push([W * o[0], H * o[1], W * 0.6, H * 0.6, Math.min(1, 3000 / (0.6 * S))]); });
-    passes.push([W * 0.05, H * 0.2, W * 0.9, H * 0.6, S * 0.9 <= 2000 ? 2 : 1]);
-    if (S > 2000) [0, 0.25, 0.5].forEach(function (oy) { [0, 0.25, 0.5].forEach(function (ox) { passes.push([W * ox, H * oy, W * 0.5, H * 0.5, 2]); }); });
+    var base = S > 4000 ? 4000 / S : 1, passes = [[0, 0, W, H, base, 'full']];
+    if (S <= 2000) passes.push([0, 0, W, H, 2, 'x2']);
+    else [[0, 0], [0.4, 0], [0, 0.4], [0.4, 0.4]].forEach(function (o) { passes.push([W * o[0], H * o[1], W * 0.6, H * 0.6, Math.min(1, 3000 / (0.6 * S)), 'tile']); });
+    passes.push([W * 0.05, H * 0.2, W * 0.9, H * 0.6, S * 0.9 <= 2000 ? 2 : 1, 'band']);
+    if (S > 2000) [0, 0.25, 0.5].forEach(function (oy) { [0, 0.25, 0.5].forEach(function (ox) { passes.push([W * ox, H * oy, W * 0.5, H * 0.5, 2, 'q']); }); });
     for (var i = 0; i < passes.length && !done(); i++) {
       var p = passes[i], c = newCanvas(p[2] * p[4], p[3] * p[4]), ctx = c.getContext('2d', { willReadFrequently: true });
       ctx.imageSmoothingEnabled = p[4] < 1; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
@@ -310,8 +311,10 @@
         } catch (e) { /* 這一輪失敗就換下一輪 */ }
       }
       c.width = c.height = 0;
+      // 大張照片、原始像素掃完（兩種二值化）一個能解的 QR code 都沒有 → 照片上多半沒有 QR code（收據）。後面切塊、放大的十幾輪（每輪都要重畫、取像素，大圖每輪 0.2～0.4 秒）縮減：
+      //  連「像 QR code 的東西」都沒看到 → 只留中間橫帶；看到了（可能是模糊的 QR，也可能是收據上的字塊誤判）→ 留四塊＋橫帶，不跑最後九個放大 2 倍的小塊。實測 3000×4000 的收據，一張省 2～6 秒
+      if (i === 0 && S > 2000 && !parse(found)) passes = passes.filter(function (q) { return q[5] !== 'q' && (found._sawQR || q[5] !== 'tile'); });
     }
-    if (!done() && (found._sawQR || found.length)) { try { await scanEnhanced(Z, canvas, found, done); } catch (e) { console.warn('強化讀取失敗', e); } }
   }
   // ---------- 低解析度／模糊／微彎曲的照片：橫帶裁切 + 整數倍放大 + 對比拉伸（再不行加銳利化）----------
   // 實測（使用者傳來的 7 張真實發票照片，1108×1477）：左邊那個較密的 QR 每個點只有 2 像素左右，
@@ -346,6 +349,7 @@
     var W = canvas.width, H = canvas.height, t0 = Date.now(), sh = Math.max(1, Math.round(H * 0.5));
     var up = Math.max(1, Math.min(5, Math.round(3500 / W)));
     while (up > 1 && W * up * sh * up > 12e6) up--;   // 太大就少放大一點（省記憶體）
+    if (up === 1 && !parse(found)) return;   // 沒放大、又沒讀到任何一半的電子發票 QR：這一道的本事在「放大」，不放大只剩對比拉伸，幫助有限，而大圖跑一趟要 4～6 秒
     var offs = [0, 0.25, 0.5];
     for (var o = 0; o < offs.length && !done(); o++) {
       if (o > 0 && Date.now() - t0 > 25000) break;
@@ -371,13 +375,37 @@
   function noteAngle(found, pos) { if (pos && pos.topLeft && pos.topRight) (found.angles = found.angles || []).push(Math.atan2(pos.topRight.y - pos.topLeft.y, pos.topRight.x - pos.topLeft.x) * 180 / Math.PI); }
   function addUnique(list, bytes) { var k = Array.prototype.join.call(bytes, ','); if (!list._seen) list._seen = {}; if (!list._seen[k]) { list._seen[k] = 1; list.push(bytes); } }
 
-  // 由粗到細，找齊（左＋右）就提早結束：
-  //  1 原始像素（太大的圖縮到 2600 以內）→ 2 大圖切成四個重疊區塊、各自用原始像素 → 3 縮小一半（QR 很大時）
+  // 什麼時候可以不用再掃了（2026-12-03 使用者：「辨識很慢」）：
+  //  ① 左邊 QR 讀到、而且品項讀齊（沒有右邊 QR 要找，或右邊也讀到了）→ 立刻停。
+  //  ② 左邊 QR 讀到、但發票聲明的品項還沒讀齊（右邊 QR 沒拍到／太模糊）→ 再多找 EXTRA_AFTER_OK_MS，還找不到就停。
+  //     以前會把所有輪次（含 zxing 的十幾輪、強化讀取）全部跑完，一張要 19～20 秒；而發票號碼、日期、金額、統編都已經在左邊 QR 裡，
+  //     右邊只是多幾個品項（品項只當參考，不會自動帶進請款項目），不值得讓使用者等這麼久。
+  //  回傳的函式可以重複呼叫（每一輪之間、zxing 每個二值化之間都會問一次）；計時從第一次發現「左邊 QR 讀到了」開始
+  var EXTRA_AFTER_OK_MS = 2500;
+  function makeDone(found, now) {
+    var okAt = 0; now = now || Date.now;
+    return function done() {
+      var r = parse(found);
+      if (!(r && r.ok)) return false;
+      if (r.complete) return true;
+      if (!okAt) okAt = now();
+      return now() - okAt >= EXTRA_AFTER_OK_MS;
+    };
+  }
+  // 三道，由快到慢，每一道、每一輪之間都問 done()（讀齊或夠了就停）：
+  //  ① zxing（scanWithZXing）：實測比 jsQR 快 5～10 倍（3000×4000 的照片整圈 0.1～0.2 秒），而且常常 jsQR 讀不到的它讀得到、讀到的品項也比較完整
+  //  ② jsQR：zxing 沒讀到發票才跑。zxing 連「像 QR code 的東西」都沒看到時（多半是收據）只給 JSQR_BUDGET_NOTHING_MS
+  //  ③ 強化讀取（scanEnhanced）：前兩道看到了 QR code、卻解不出來（低解析度／模糊）才跑
+  // jsQR 每一輪：1 原始像素（太大的圖縮到 2600 以內）→ 2 大圖切成四個重疊區塊、各自用原始像素 → 3 縮小一半（QR 很大時）
   //  → 4 小圖放大 2 倍 → 5 中間橫帶 → 6 縮到 0.75 → 7 容許反白 QR
   async function scanCanvas(canvas) {
-    var jsQR = await ensureJsQR(), found = [], W = canvas.width, H = canvas.height, S = Math.max(W, H);
+    var found = [], W = canvas.width, H = canvas.height, S = Math.max(W, H), zxOk = false;
     var base = S > 2600 ? 2600 / S : 1, tileScale = Math.min(1, 2600 / (0.6 * S));
-    function done() { var r = parse(found); return !!(r && r.ok && r.complete); }
+    var done = makeDone(found);
+    try { await scanWithZXing(canvas, found, done); zxOk = true; } catch (e) { console.warn('zxing 解碼失敗', e); }
+    var jsQR = null;
+    if (!done()) { try { jsQR = await ensureJsQR(); } catch (e) { if (!zxOk) throw e; /* zxing 已經掃過了，jsQR 載不進來就少一道 */ } }
+    var jsBudget = zxOk && !parse(found) ? JSQR_BUDGET_NOTHING_MS : JSQR_BUDGET_MS;   // zxing 一個電子發票 QR 都沒讀到：jsQR 只給一點時間（實測 jsQR 讀得到而 zxing 讀不到的幾乎沒有）；zxing 讀到一部分、要補齊品項才給足時間
     var passes = [[0, 0, W, H, base, 'dontInvert']];
     if (S > 2000) [[0, 0], [0.4, 0], [0, 0.4], [0.4, 0.4]].forEach(function (o) { passes.push([W * o[0], H * o[1], W * 0.6, H * 0.6, tileScale, 'dontInvert']); });
     passes.push([0, 0, W, H, 0.5 * base, 'dontInvert']);
@@ -386,18 +414,16 @@
     passes.push([0, 0, W, H, 0.75 * base, 'dontInvert']);
     passes.push([0, 0, W, H, base, 'attemptBoth']);
     var t0 = Date.now();
-    for (var i = 0; i < passes.length && !done(); i++) {
-      if (i > 0 && Date.now() - t0 > JSQR_BUDGET_MS) break; // 超過時間預算：剩下的輪次交給 zxing
+    for (var i = 0; jsQR && i < passes.length && !done(); i++) {
+      if (i > 0 && Date.now() - t0 > jsBudget) break; // 超過時間預算：剩下的輪次不跑了
       var p = passes[i], tmp = [];
       try { scanRegion(jsQR, canvas, p[0], p[1], p[2], p[3], p[4], p[5], tmp); } catch (e) { /* 這一輪失敗就換下一輪 */ }
       tmp.forEach(function (b) { addUnique(found, b); });
       (tmp.angles || []).forEach(function (a) { (found.angles = found.angles || []).push(a); });
       await new Promise(function (r) { setTimeout(r, 0); }); // 讓畫面有機會更新
     }
-    // 第二道：zxing（jsQR 沒找齊左右兩個、或品項不完整時才載入）
-    if (!done()) {
-      try { await scanWithZXing(canvas, found, done); } catch (e) { console.warn('zxing 解碼失敗', e); }
-    }
+    // 第三道：強化讀取（看得到 QR code、解不出來才跑）
+    if (zxOk && !done() && (found._sawQR || parse(found))) { try { await scanEnhanced(await ensureZXing(), canvas, found, done); } catch (e) { console.warn('強化讀取失敗', e); } }
     // 備援：瀏覽器內建的 BarcodeDetector（Android Chrome 等）。它只給文字，中文品名若是 Big5 可能亂碼
     if (!parse(found) && root.BarcodeDetector) {
       try {
@@ -443,5 +469,5 @@
     return result && result.ok ? result : null;
   }
 
-  return { parse: parse, claimLines: claimLines, scanFile: scanFile, scanCanvas: scanCanvas, enrichFromOcrText: enrichFromOcrText, withDetails: withDetails, _internal: { orientOf: orientOf, parseLeft: parseLeft, splitColon: splitColon, isLeft: isLeft, isRight: isRight } };
+  return { parse: parse, claimLines: claimLines, scanFile: scanFile, scanCanvas: scanCanvas, enrichFromOcrText: enrichFromOcrText, withDetails: withDetails, _internal: { makeDone: makeDone, orientOf: orientOf, parseLeft: parseLeft, splitColon: splitColon, isLeft: isLeft, isRight: isRight } };
 });
