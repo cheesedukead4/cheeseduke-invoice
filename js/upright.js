@@ -96,6 +96,15 @@
   // 實測（7 張真實發票各轉 0／90／180／270 度，縮成長邊 800 像素）：正的方向讀得出 40～130 個字，錯的方向只有 0～4 個，差距很大；
   // 長邊 640 以下字太小，正的也只剩 4～50 個字，不夠用；800 像素每次約 4 秒。
   var GOOD = 25;   // 讀得出的字數達到這個數，就當作這個方向已經夠正，不再試別的方向
+  var MEANINGFUL = 8;   // 讀得出的字數不到這個數，就當作這個方向「沒讀到東西」
+  var CLEAR = 12;   // 文字行方向很明確時，第一個方向讀得出這麼多字就不用再試它的對面
+  // 使用者 2026-12-03：「再縮文字辨識」。實測 5 張沒有 QR code 的收據（800 像素的縮圖、每次約 3.7 秒）：字少（手寫、很短），讀得出的字數都沒到 GOOD，
+  // 所以以前每張都試滿四個方向（20 次、約 75 秒的辨識引擎時間）。實測這 5 張，文字行方向（axisOf）判斷全對（橫排 h：1.38～2.37、直排 v：0.42～0.72，各轉 90／180／270 度也都對得上），
+  // 正的方向讀得出 6～19 個字、錯的方向只有 0～4 個字。所以文字行方向明確（h 或 v）時，只試「同一個方向」的兩個候選（橫排 0／180、直排 90／270）：
+  //   ・第一個候選讀得出 CLEAR 個字以上 → 就是它（直排的還要試一次原樣 0，轉向規則要拿它比）；
+  //   ・不夠 → 再試對面那個；兩個都讀不到東西（< MEANINGFUL）→ 不轉（原本四個方向都讀不到東西也是不轉）；
+  //   ・兩個之中最好的有讀到東西 → 取它（直排的一樣要試一次原樣 0 比較）。
+  //  文字行方向分不出來（'?'）、或 opt.exhaustive → 照舊四個方向依序試。同樣的 5 張收據：20 次 → 9 次，決定的轉向和原本完全一樣。
   async function pickTurn(canvas, ocrScore, opt) {
     opt = opt || {};
     var A = axisOf(inkMask(grayOf(canvas, 640))), steps = [];
@@ -104,13 +113,24 @@
     var small = grayOf(canvas, opt.ocrSide || 800), base = mkCanvas(small.w, small.h), bg = base.getContext('2d');
     bg.fillStyle = '#fff'; bg.fillRect(0, 0, small.w, small.h); bg.drawImage(canvas, 0, 0, small.w, small.h);
     var bestQ = 0, bestS = -1;
-    for (var i = 0; i < cand.length; i++) {
-      var q = cand[i], sc = await ocrScore(rotate90(base, q)); scores[q] = sc; steps.push(q + ':' + sc);
+    async function probe(q) {
+      if (scores[q] != null) return scores[q];
+      var sc = await ocrScore(rotate90(base, q)); scores[q] = sc; steps.push(q + ':' + sc);
       if (sc > bestS) { bestS = sc; bestQ = q; }
-      if (sc >= GOOD) break;   // 這個方向讀得出夠多的字：就是它，不再試別的
+      return sc;
+    }
+    if (!opt.exhaustive && (A.axis === 'h' || A.axis === 'v')) {
+      var pair = A.axis === 'h' ? [0, 2] : [1, 3], s1 = await probe(pair[0]);
+      if (s1 < CLEAR && s1 < GOOD) await probe(pair[1]);
+      if (bestS >= MEANINGFUL && bestQ !== 0) await probe(0);   // 要轉之前先和原樣比（下面的規則要用）
+    } else {
+      for (var i = 0; i < cand.length; i++) {
+        var q = cand[i], sc = await probe(q);
+        if (sc >= GOOD) break;   // 這個方向讀得出夠多的字：就是它，不再試別的
+      }
     }
     // 每個方向都讀得很少（例如整張沒什麼字、或是手寫收據）：沒把握，不轉
-    if (bestS < 8) bestQ = 0;
+    if (bestS < MEANINGFUL) bestQ = 0;
     // 最好的方向要明顯比原樣好才轉（原樣也讀得不少時不要來回誤轉）
     else if (bestQ !== 0 && scores[0] != null && bestS < scores[0] * 2 + 6) bestQ = 0;
     return { q: bestQ, scores: scores, axis: A, steps: steps };
