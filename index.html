@@ -4275,6 +4275,14 @@ async function cloudInboxRefresh(force){
  }finally{cloudInbox.busy=false;cloudInbox.last=Date.now();renderCloudInbox()}
 }
 function cloudB64ToFile(b64,name,type){const raw=atob(b64),u=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)u[i]=raw.charCodeAt(i);return new File([u],name,{type})}
+// 下載分組：3 張一組、一組合計不超過 7MB（後端一個請求最多回 9MB），同時 6 組；後端還沒更新（沒有 inboxGetMany）就退回一張一張下載
+const CLOUD_GROUP_N=3,CLOUD_GROUP_BYTES=7*1048576,CLOUD_PAR=6;
+let cloudManyOff=false;
+function cloudGroups(list){const gs=[];let cur=null;list.forEach((f,i)=>{const s=f.size||0;if(!cur||cur.items.length>=CLOUD_GROUP_N||cur.bytes+s>CLOUD_GROUP_BYTES){cur={items:[],bytes:0};gs.push(cur)}cur.items.push({f,i});cur.bytes+=s});return gs}
+// 預覽過的照片先留著（最多 4 張）：預覽完接著匯入，就不必再下載一次
+const cloudPrev=new Map();
+const cloudPrevKey=f=>f.id+'|'+(f.size||0)+'|'+(f.modified||'');   // 照片被換掉（大小或修改時間變了）就不會用到舊的
+function cloudPrevKeep(f,file,note){const k=cloudPrevKey(f);cloudPrev.delete(k);cloudPrev.set(k,{file,note});while(cloudPrev.size>4)cloudPrev.delete(cloudPrev.keys().next().value)}
 async function cloudInboxImport(all){
  const every=all===true,c=cloudInbox,picked=every?c.files.slice():cloudPicked(),list=picked.slice(0,CLOUD_BATCH_MAX),rest=picked.length-list.length;   // 平常只匯入目前資料夾勾選的；「全部匯入」＝所有資料夾的新發票一次全部（超過 300 張才先匯入前 300 張）
  if(c.busy||!list.length)return;
@@ -4283,15 +4291,31 @@ async function cloudInboxImport(all){
  if(every){if(!confirm('雲端共有 '+list.length+' 張新發票（'+cloudFolders().size+' 個資料夾），要全部一次匯入嗎？\n\n張數多的時候下載與辨識要花一段時間，請不要關閉網頁；辨識完不會自動存草稿，由你核對後再存。'+(unsaved?'\n\n⚠ 批次清單裡還有沒存成草稿的發票，匯入會取代它們（已存成草稿的不會消失）。':'')))return}
  else if(unsaved&&!confirm('批次清單裡還有沒存成草稿的發票，匯入會取代它們（已存成草稿的不會消失，下次打開會還原），是否繼續？'))return;
  c.busy=true;
- const got=new Array(list.length),failed=[];let done=0;
+ const got=new Array(list.length),failed=[];let done=0,bytes=0;const t0=Date.now();
  const nCloud=list.filter(f=>f.cloud).length;   // 雲端已經用 Google 先讀好文字的
- const prog=()=>{c.progress='正在從雲端資料夾下載發票… '+done+'/'+list.length+(nCloud?'（其中 '+nCloud+' 張雲端已先讀好，辨識會比較快）':'');renderCloudInbox()};prog();
+ const prog=()=>{c.progress='正在從雲端資料夾下載發票… '+done+'/'+list.length+(bytes?'（已下載 '+(bytes/1048576).toFixed(1)+' MB）':'')+(nCloud?'（其中 '+nCloud+' 張雲端已先讀好，辨識會比較快）':'');renderCloudInbox()};prog();
+ const take=(f,i,r)=>{got[i]={f,file:r.file};bytes+=r.file.size||0;if(r.note&&r.note.t)cloudNoteByCid.set(f.id,r.note);else cloudNoteByCid.delete(f.id);done++;prog()};   // 備註（雲端 Google 先讀好的文字）跟著照片一起帶回來
+ const lose=(f,e)=>{failed.push(f.name+'：'+((e&&e.message)||'下載失敗'));done++;prog()};
  try{
-  await runLimited(list,5,async(f,i)=>{
-   try{const r=await InvCloud.call('inboxGet',{id:f.id});got[i]={f,file:cloudB64ToFile(r.b64,r.name,r.type)};if(r.note&&r.note.t)cloudNoteByCid.set(f.id,r.note);else cloudNoteByCid.delete(f.id)}   // 備註（雲端 Google 先讀好的文字）跟著照片一起帶回來
-   catch(e){failed.push(f.name+'：'+((e&&e.message)||'下載失敗'))}
-   done++;prog();
+  // 下載加速（2026-12-03「發票從雲端下載太慢」）：每個請求固定要 1.2～1.5 秒，所以 3 張一組（cloudGroups）、同時 6 組，不再一張一個請求、同時 5 張
+  await runLimited(cloudGroups(list),CLOUD_PAR,async g=>{
+   const pend=[];
+   g.items.forEach(({f,i})=>{const k=cloudPrevKey(f),hit=cloudPrev.get(k);if(hit){cloudPrev.delete(k);take(f,i,hit)}else pend.push({f,i})});   // 預覽過的照片已經在手上，不再下載
+   if(!pend.length)return;
+   let many=null;
+   if(pend.length>1&&!cloudManyOff){
+    try{const r=await InvCloud.call('inboxGetMany',{ids:pend.map(x=>x.f.id)});many=new Map((r.items||[]).map(x=>[x.id,x]))}
+    catch(e){if(e&&e.code==='unknown_action')cloudManyOff=true}   // 後端還沒更新：之後都一張一張下載；其他錯誤（網路、忙碌）→ 這一組改一張一張重試
+   }
+   for(const {f,i} of pend){
+    const m=many&&many.get(f.id);
+    if(m&&m.ok){take(f,i,{file:cloudB64ToFile(m.b64,m.name,m.type),note:m.note});continue}
+    if(m&&m.error&&m.error!=='deferred'){lose(f,{message:m.message});continue}   // 這張確定讀不到（不在資料夾、被移走…）：重試也一樣，直接記失敗
+    try{const r=await InvCloud.call('inboxGet',{id:f.id});take(f,i,{file:cloudB64ToFile(r.b64,r.name,r.type),note:r.note})}
+    catch(e){lose(f,e)}
+   }
   });
+  try{console.info('[雲端下載] '+got.filter(Boolean).length+'/'+list.length+' 張、'+(bytes/1048576).toFixed(1)+' MB、'+((Date.now()-t0)/1000).toFixed(1)+' 秒')}catch(_){}
   const ok=got.filter(Boolean);
   if(!ok.length){c.err='下載失敗：'+(failed[0]||'');return}
   const dt=new DataTransfer();
@@ -4306,11 +4330,12 @@ async function cloudInboxImport(all){
 }
 // 預覽：下載這一張，用全螢幕蓋住畫面顯示（點一下或按 Esc 關閉）；PDF 開新分頁
 async function cloudPreview(id){
- if(!cloudInbox.files.some(x=>x.id===id))return;
- toast('正在讀取預覽…');
+ const lf=cloudInbox.files.find(x=>x.id===id);if(!lf)return;
  try{
-  const r=await InvCloud.call('inboxGet',{id}),file=cloudB64ToFile(r.b64,r.name,r.type),url=URL.createObjectURL(file);
-  if(r.type==='application/pdf'){window.open(url,'_blank');setTimeout(()=>URL.revokeObjectURL(url),60000);return}
+  let hit=cloudPrev.get(cloudPrevKey(lf));
+  if(!hit){toast('正在讀取預覽…');const r=await InvCloud.call('inboxGet',{id});hit={file:cloudB64ToFile(r.b64,r.name,r.type),note:r.note};cloudPrevKeep(lf,hit.file,hit.note)}
+  const file=hit.file,url=URL.createObjectURL(file);
+  if(file.type==='application/pdf'){window.open(url,'_blank');setTimeout(()=>URL.revokeObjectURL(url),60000);return}
   const ov=document.createElement('div');ov.id='cloudPreview';ov.title='點一下關閉';
   ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:9999;display:flex;align-items:center;justify-content:center;cursor:zoom-out';
   ov.innerHTML='<img alt="" style="max-width:94vw;max-height:94vh;background:#fff">';ov.querySelector('img').src=url;
