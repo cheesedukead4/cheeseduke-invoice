@@ -493,6 +493,7 @@ dialog{border:1px solid var(--cd-gold-deep)}
 <div class="muted small">每張發票下方都會顯示與單張登錄一致的完整表單。各筆的發票基本資料及一般請款欄位均可獨立填寫，合計自動計算。</div>
 <div class="hide"><select id="batchDept"><option value=""></option></select><input id="batchApplicant"><select id="batchCategory"><option value=""></option></select><input id="batchDescription"></div>
 <div id="batchProgress" class="note" aria-live="polite">選好多張發票照片後會自動開始辨識，不用再按按鈕。電子發票會優先讀取 QR code；沒有 QR code 的才用文字辨識（首次需要下載辨識模型）。</div>
+<details id="batchTiming" class="note" hidden style="margin-top:6px"><summary style="cursor:pointer"></summary><pre style="white-space:pre-wrap;margin:6px 0;font:inherit;user-select:text"></pre><button type="button" id="batchTimingCopy" class="small">複製這段文字</button></details>
 <div class="batch-table" id="batchTable"></div><div class="actions"><button id="batchDraft" type="button">儲存勾選項目為草稿</button><button id="batchSubmit" class="primary" type="button">勾選項目送出簽核</button></div>
 <p class="muted small">批次操作會保存每筆發票原始檔作為附件。每張表單均可獨立儲存或送簽；未完成欄位的項目需修正後才能匯入；會檢查與既有紀錄及本次批次重複的發票號碼（搭配統編）。資料可見範圍與簽核權限由雲端後端檢查。</p></div></div>
 <div class="panel ceo-only" id="ceoMine"><div class="toolbar"><input id="ceoMineSearch" placeholder="搜尋發票號碼、廠商、費用類別"><select id="ceoMineStatus"><option value="">全部狀態</option><option value="draft">草稿</option><option value="pending">待主管簽核</option><option value="executive_pending">待執行長簽核</option><option value="approved">待財務覆核</option><option value="finance_ok">已覆核／待付款</option><option value="paid">已付款</option><option value="rejected">已退回</option><option value="v:pending">待補憑證</option></select><input type="month" id="ceoMineMonth" aria-label="月份"><button type="button" id="ceoMineClear">清除條件</button></div><div class="tablewrap" id="ceoMineTable"></div></div>
@@ -3500,6 +3501,41 @@ async function getWorker(){try{await LazyLibs.ensure('ocr')}catch(_){throw Error
 // 批次辨識：文字辨識（Tesseract）在背景執行緒（Web Worker）裡跑，可以真的同時辨識好幾張。
 // 引擎「用到才建立」：QR code 讀得到的發票完全不需要引擎；同時開幾個依裝置決定（電腦 3、手機 2；處理器核心少或記憶體小的裝置只開 1），批次做完就把多開的收掉，把記憶體還回去。
 const ocrPool=[],ocrWaiters=[];let ocrFirstReady=null,ocrCapLimit=0;
+// ===== ⏱ 辨識耗時明細（使用者 2026-12-04「上傳變快了，但辨識還是很慢」→ 先量真實批次的時間花在哪，再決定改哪裡）=====
+// 只記時間、不影響辨識。各階段是「每張相加」的累計時間（同時進行的會重複算），總時間另外記；btStart／btFinish 圍住一批，btFinish 回傳摘要，btText 轉成中文說明
+const bt={active:false,t0:0,n:0,lanes:0,poolMax:0,poolAtStart:0,rows:[],stages:{},ocrBusy:0,ocrWait:0,engineMs:0,engineN:0,qrMs:0,qrWait:0,qrN:0,marks:{},downloadMs:0,downloadAt:0,pre:0,clock:()=>performance.now()};
+function btStart(n,lanes){
+ const dl=bt.downloadMs>0&&Date.now()-bt.downloadAt<8000?bt.downloadMs:0;   // 雲端下載剛做完才算這一批的下載時間（手動選檔不算）
+ bt.active=true;bt.t0=bt.clock();bt.n=n;bt.lanes=lanes;bt.poolMax=ocrPoolMax();bt.poolAtStart=ocrPool.filter(e=>e.w).length;
+ bt.rows=Array.from({length:n},()=>({t:{}}));bt.stages={};bt.ocrBusy=bt.ocrWait=bt.engineMs=bt.engineN=bt.qrMs=bt.qrWait=bt.qrN=0;bt.marks={};bt.pre=dl;bt.downloadMs=0;
+}
+function btAdd(stage,ms,i){if(!bt.active||!(ms>=0))return;bt.stages[stage]=(bt.stages[stage]||0)+ms;const r=i!=null&&bt.rows[i];if(r)r.t[stage]=(r.t[stage]||0)+ms}
+async function btRun(stage,i,fn){const t=bt.clock();try{return await fn()}finally{btAdd(stage,bt.clock()-t,i)}}
+function btMark(name,once){if(bt.active&&!(once&&bt.marks[name]!=null))bt.marks[name]=bt.clock()-bt.t0}
+function btRow(i,k){const r=bt.active&&bt.rows[i];if(r)r[k]=bt.clock()-bt.t0}
+function btFinish(){
+ if(!bt.active)return null;
+ const wall=bt.clock()-bt.t0;
+ const slowest=bt.rows.map((r,i)=>({i,ms:r.start!=null&&r.end!=null?r.end-r.start:0,t:Object.assign({},r.t)})).filter(r=>r.ms>0).sort((a,b)=>b.ms-a.ms).slice(0,3);
+ const s={n:bt.n,wallMs:wall,lanes:bt.lanes,poolMax:bt.poolMax,poolAtStart:bt.poolAtStart,stages:Object.assign({},bt.stages),ocrBusyMs:bt.ocrBusy,ocrWaitMs:bt.ocrWait,engineMs:bt.engineMs,engineN:bt.engineN,qrMs:bt.qrMs,qrWaitMs:bt.qrWait,qrN:bt.qrN,downloadMs:bt.pre,marks:Object.assign({},bt.marks),slowest};
+ bt.active=false;return s;
+}
+const BT_LABEL={upright:'轉正（含 QR 掃描、沒有 QR 的方向試讀）',recognize:'文字辨識與欄位判讀（含大章統編）',lookup:'查統編登記',card:'卡號偵測'};
+const btSec=ms=>{const s=(ms||0)/1000;return (s>=10?s.toFixed(0):s.toFixed(1))+' 秒'};
+function btText(s){
+ const L=[];
+ L.push('這批 '+s.n+' 張，從開始辨識到全部做完共 '+btSec(s.wallMs)+'（同時處理 '+s.lanes+' 張、文字辨識引擎最多 '+s.poolMax+' 個'+(s.poolAtStart>0?'，開始時已經建好 '+s.poolAtStart+' 個':'，開始時還沒建好')+'）');
+ if(s.downloadMs>0)L.push('雲端下載：'+btSec(s.downloadMs)+'（另外算，不含在上面的總時間裡）');
+ L.push('各階段累計（每張相加；同時進行的會重複算，所以加起來會比總時間長）：');
+ for(const k of ['upright','recognize','lookup','card'])if(s.stages[k]!=null)L.push('．'+BT_LABEL[k]+'：'+btSec(s.stages[k]));
+ if(s.qrN)L.push('　其中 QR code 掃描 '+s.qrN+' 張：實際掃 '+btSec(s.qrMs)+'、排隊等前面的掃完 '+btSec(s.qrWaitMs));
+ const util=s.wallMs>0&&s.poolMax>0?Math.round(s.ocrBusyMs/(s.wallMs*s.poolMax)*100):0;
+ L.push('文字辨識引擎：被占用 '+btSec(s.ocrBusyMs)+'，平均同時 '+(s.wallMs>0?(s.ocrBusyMs/s.wallMs).toFixed(1):'0')+' 個在忙（利用率約 '+util+'%）；等引擎累計 '+btSec(s.ocrWaitMs)+(s.engineN?'，其中建立引擎 '+s.engineN+' 個共 '+btSec(s.engineMs):''));
+ if(s.marks.firstOcr!=null)L.push('第一次拿到文字辨識引擎：開始後 '+btSec(s.marks.firstOcr));
+ if(s.marks.lanesDone!=null){const tail=s.wallMs-s.marks.lanesDone;L.push('每張辨識完成：開始後 '+btSec(s.marks.lanesDone)+'；之後收尾 '+btSec(tail)+(s.stages.dup!=null||s.stages.serial!=null?'（查重複 '+btSec(s.stages.dup||0)+'、預留編號 '+btSec(s.stages.serial||0)+'）':''))}
+ if(s.slowest&&s.slowest.length)L.push('最慢的幾張：'+s.slowest.map(r=>'第 '+(r.i+1)+' 張 '+btSec(r.ms)+'（'+['upright','recognize','lookup','card'].filter(k=>r.t[k]!=null).map(k=>({upright:'轉正',recognize:'文字辨識',lookup:'查統編',card:'卡號'})[k]+' '+btSec(r.t[k])).join('、')+'）').join('；'));
+ return L.join('\n');
+}
 function ocrPoolSizeFor(cores,mem,mobile){let n=mobile?2:3;if(!mobile&&cores&&cores>=8&&(!mem||mem>=8))n=Math.min(5,Math.floor(cores/2));   // 使用者問「發票匯入跟判斷有辦法加速嗎」：8 核以上、記憶體 8GB 以上的電腦多開幾個辨識引擎（8 核 4 個、10 核以上 5 個），同時辨識的張數變多；多開的建不起來會自動退回現有數量
  if(cores&&cores-1<n)n=Math.max(1,cores-1);if(mem&&mem<=2)n=1;return n}
 function ocrPoolMax(){
@@ -3509,15 +3545,16 @@ function ocrPoolMax(){
  return ocrCapLimit?Math.min(n,ocrCapLimit):n;
 }
 // 取一個閒置的引擎（沒有就在上限內新開一個，再沒有就排隊等別人用完）；第一個引擎沿用單張辨識用的那一個，多開的要等第一個載好語言資料再開（第一次使用才不會同時重複下載）
-async function acquireOcrWorker(){
+async function acquireOcrWorkerRaw(){
  for(;;){
   const idle=ocrPool.find(e=>e.w&&!e.busy);
   if(idle){idle.busy=true;return idle}
   if(ocrPool.length<ocrPoolMax()){
-   const ent={w:null,busy:true},first=ocrPool.length===0;let firstBad=false;ocrPool.push(ent);
+   const ent={w:null,busy:true},first=ocrPool.length===0;let firstBad=false;ocrPool.push(ent);const tb=bt.clock();
    try{
     if(first){ocrFirstReady=getWorker();ent.w=await ocrFirstReady}
     else{try{await ocrFirstReady}catch(e){firstBad=true;throw e}ent.w=await Tesseract.createWorker('chi_tra+eng',1,{})}
+    if(bt.active){bt.engineMs+=bt.clock()-tb;bt.engineN++}
     return ent;
    }catch(e){
     const k=ocrPool.indexOf(ent);if(k>=0)ocrPool.splice(k,1);
@@ -3529,7 +3566,12 @@ async function acquireOcrWorker(){
   return await new Promise(res=>ocrWaiters.push(res));
  }
 }
-function releaseOcrWorker(ent){if(!ent)return;const next=ocrWaiters.shift();if(next)next(ent);else ent.busy=false}
+async function acquireOcrWorker(){   // 外面包一層只為了記「等引擎」與「占用引擎」的時間（耗時明細）
+ const t=bt.clock(),ent=await acquireOcrWorkerRaw(),t2=bt.clock();
+ if(bt.active){bt.ocrWait+=t2-t;btMark('firstOcr',true)}
+ ent.tAcq=t2;return ent;
+}
+function releaseOcrWorker(ent){if(!ent)return;if(bt.active&&ent.tAcq!=null)bt.ocrBusy+=bt.clock()-ent.tAcq;ent.tAcq=null;const next=ocrWaiters.shift();if(next)next(ent);else ent.busy=false}
 // 批次做完：多開的引擎關掉，只留第一個
 async function shrinkOcrPool(){
  for(;;){
@@ -3537,9 +3579,29 @@ async function shrinkOcrPool(){
   const ent=ocrPool.splice(k,1)[0];try{await ent.w.terminate()}catch(_){}
  }
 }
+// 預先把引擎建好（只建引擎、載入語言資料，不辨識任何東西）：打開雲端清單、或按「匯入」開始下載的同時呼叫，下載完開始辨識時引擎已經好了，不用再等建引擎
+// （使用者 2026-12-04「先做 1＋2＋3」：實測整批匯入後第一次文字辨識要等約 11.7 秒才開始，其中一部分是建引擎）。建好之後如果一直沒開始辨識，5 分鐘後把多開的收掉，把記憶體還回去；一開始辨識（ocrWarmCancel）就不收。
+let ocrWarmP=null,ocrWarmTimer=null,ocrWarmGen=0;
+const OCR_WARM_IDLE_MS=5*60*1000;
+function ocrWarmCancel(){ocrWarmGen++;if(ocrWarmTimer){clearTimeout(ocrWarmTimer);ocrWarmTimer=null}}
+function ocrWarmUp(idleMs){
+ ocrWarmCancel();const gen=ocrWarmGen;   // 計時要等「建好之後」才開始算；中途又呼叫、或開始辨識（ocrWarmCancel），舊的計時就作廢
+ if(!ocrWarmP){
+  const want=ocrPoolMax();
+  // 同時要 want 個：每一個 acquire 在第一個 await 之前就先占好位置，所以不會互相搶閒置的；一建好就馬上還，不留著占住（建不起來的引擎會讓上限自動降低，不會卡住）
+  ocrWarmP=Promise.allSettled(Array.from({length:want},async()=>{const ent=await acquireOcrWorker();releaseOcrWorker(ent)})).then(()=>{ocrWarmP=null});
+ }
+ const p=ocrWarmP;
+ p.then(()=>{if(gen===ocrWarmGen)ocrWarmTimer=setTimeout(()=>{ocrWarmTimer=null;shrinkOcrPool().catch(()=>{})},idleMs>=0?idleMs:OCR_WARM_IDLE_MS)});
+ return p;
+}
 // QR code 掃描排隊，一次只掃一張（見上面說明）
 let qrChain=Promise.resolve();
-function scanQRExclusive(file){const run=qrChain.then(()=>window.EInvoiceQR.scanFile(file));qrChain=run.catch(()=>{});return run}
+function scanQRExclusive(file){
+ const tq=bt.clock();
+ const run=qrChain.then(()=>{const t=bt.clock();if(bt.active)bt.qrWait+=t-tq;return Promise.resolve(window.EInvoiceQR.scanFile(file)).finally(()=>{if(bt.active){bt.qrMs+=bt.clock()-t;bt.qrN++}})});
+ qrChain=run.catch(()=>{});return run;
+}
 // 同一個檔案的 QR code 結果記起來：轉正前先掃一次（用 QR code 的朝向轉正，不用文字辨識），辨識時直接用，不重掃；掃不到（null）也記；掃的時候出錯不記
 const qrCache=new WeakMap();
 async function scanQRCached(file){if(file&&typeof file==='object'&&qrCache.has(file))return qrCache.get(file);const q=await scanQRExclusive(file);if(file&&typeof file==='object')qrCache.set(file,q||null);return q||null}
@@ -3945,6 +4007,15 @@ window.ceoBatchClassify=function(){
  if(changed)renderBatch();
 };
 function batchProgress(msg){el('batchProgress').textContent=msg}
+// ⏱ 辨識耗時明細：批次做完後在進度說明下面顯示一行（點開看各階段秒數、可複製），也記在 window.__lastBatchTiming 與主控台 [辨識耗時]
+function batchTimingShow(s){
+ if(!s)return;
+ try{window.__lastBatchTiming=s;console.info('[辨識耗時] '+JSON.stringify(s))}catch(_){}
+ const box=document.getElementById('batchTiming');if(!box)return;
+ box.querySelector('summary').textContent='⏱ 辨識耗時：這批 '+s.n+' 張共 '+btSec(s.wallMs)+'（點開看各階段、可複製給我）';
+ box.querySelector('pre').textContent=btText(s);box.hidden=false;
+}
+document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('#batchTimingCopy');if(!b)return;const t=(document.querySelector('#batchTiming pre')||{}).textContent||'';(navigator.clipboard&&navigator.clipboard.writeText?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast('已複製耗時明細'),()=>{try{const r=document.createRange();r.selectNodeContents(document.querySelector('#batchTiming pre'));const sel=getSelection();sel.removeAllRanges();sel.addRange(r);toast('已選取文字，請按 Ctrl+C 複製')}catch(_){}})});
 // ===== 全部做完跳出訊息（使用者 2026-11-20：「所有匯入及辨識皆完成、可以開始確認所有發票內容時，跳出訊息讓使用者知道」）=====
 // 批次（含雲端匯入）全部下載、辨識、取消重複、預留編號都做完，跳出對話框：共幾張、QR／文字辨識各幾張、哪幾張有疑慮要特別核對、哪幾張重複已取消、哪幾張辨識失敗；按「開始確認」捲到第一張要核對的。
 // 分頁在背景（使用者去做別的事）時，另外把分頁標題前面加「✅ 辨識完成｜」，回到分頁就還原。對話框是網頁裡的，不需要瀏覽器的通知權限。
@@ -4133,30 +4204,31 @@ el('batchScan').addEventListener('click',async()=>{
  disposeBatchURLs();batchRows=files.map(f=>({file:f,values:{docType:'invoice',invoiceDate:'',invoiceNo:'',vendor:'',taxId:'',amount:'',dept:authUser?.dept||'',applicant:authUser?.name||'',requestDate:'',dueDate:'',payee:'',payment:'匯款',transferHistory:'非首次匯款',feeDeduction:'不扣匯費',voucherMissing:0,description:'',memo:''},claim:{items:[{description:'發票費用',amount:0,allocations:[{dept:authUser?.dept||'',ratio:100}]}],allocations:[{dept:authUser?.dept||'',ratio:100}]},claimAutoAmount:true,passbookFile:null,selected:true,error:'',note:'等待辨識',raw:'',ocrVendor:'',vendorSource:'待辨識',saved:false,manualFields:new Set(),uncertain:[]}));
  {const bid=Date.now();batchRows.forEach(r=>r.bid=bid)}   // 這一批的編號（還原時依批次與順序排）
  batchURLs=files.map(f=>f.type.startsWith('image/')?URL.createObjectURL(f):'');renderBatch();
- ocrCapLimit=0;let doneN=0;const running=new Set(),laneN=ocrPoolMax()+1;
+ ocrCapLimit=0;ocrWarmCancel();let doneN=0;const running=new Set(),laneN=ocrPoolMax()+1;btStart(files.length,laneN);const earlyDup=makeEarlyDup((a,b)=>InvCloud.call(a,b),dupNorm);
  const progress=()=>batchProgress(`已完成 ${doneN}/${files.length} 張${running.size?'；辨識中：第 '+[...running].sort((a,b)=>a-b).map(x=>x+1).join('、')+' 張':''}（最多同時辨識 ${laneN} 張，請勿關閉網頁）`);
  const scanRow=async i=>{
-  const r=batchRows[i];running.add(i);progress();
+  const r=batchRows[i];running.add(i);progress();btRow(i,'start');
   try{
-   try{const up=await uprightFile(r.file);   // 匯入後先轉正（橫的、倒的、歪的）
+   try{const up=await btRun('upright',i,()=>uprightFile(r.file));   // 匯入後先轉正（橫的、倒的、歪的）
     if(up.file!==r.file){const cid=cloudIdOfFile(r.file);if(cid)cloudIdByFile.set(cloudKey(up.file),cid);if(batchURLs[i])URL.revokeObjectURL(batchURLs[i]);r.file=up.file;batchURLs[i]=URL.createObjectURL(up.file);
      r.uprightNote='已自動轉正（'+(up.turned?'順時針轉 '+up.turned+'°':'')+(up.tilt?(up.turned?'、':'')+'擺正 '+Math.abs(up.tilt).toFixed(1)+'°':'')+'）'}}
    catch(e){console.warn('轉正失敗，用原圖',e)}
-   const result=await recognizeOne(r.file);r.viaQR=!!result.qr;r.viaPDF=!!result.pdf;r.raw=result.raw;
+   const result=await btRun('recognize',i,()=>recognizeOne(r.file));r.viaQR=!!result.qr;r.viaPDF=!!result.pdf;r.raw=result.raw;
    r.stampNote=result.stamp&&result.stamp.taxId?'🔏 賣方統編 '+result.stamp.taxId+' 是從蓋的大章讀出來的'+(result.stamp.sure?(result.stamp.verified?'（已查到財政部登記）':''):'（沒讀得很清楚'+((result.stamp.alts||[]).length?'，也可能是 '+result.stamp.alts.join('、'):'')+'）')+'，請對照發票核對；廠商名稱由統編查詢；手寫的金額讀不出來，請自行填寫':'';Object.assign(r.values,result.data);
   if(!r.manualFields?.has('docType')&&DocType.norm(r.values.docType)==='invoice'&&!result.qr&&!result.pdf&&!String(r.values.invoiceNo||'').trim()){const g=DocType.guess(result.raw);if(g){r.values.docType=g;r.docNote='📝 判斷這張是「'+DocType.label(g)+'」（沒有發票 QR code、沒有發票號碼，照片上有「'+(g==='proof'?'證明':'收據')+'」字樣）；不對請在「憑證類型」改選統一發票'}}
   if(result.pdf&&result.pdf.description&&r.claim.items.length===1&&r.claim.items[0].description==='發票費用'){r.claim.items[0].description=result.pdf.description;r.claim.items[0].amount=moneyValue(r.values.amount);r.claimAutoAmount=true;{const t=pdfClaimText(result.pdf);if(!String(r.values.memo||'').includes(t))r.values.memo=(r.values.memo?r.values.memo+'\n':'')+t}}   // PDF 文字層的品名（只有品名）、金額（＝發票含稅總額）帶進請款項目（沒改過預設「發票費用」才帶入），品項明細與備註記在備註欄
   if(AUTO_FILL_CLAIM_ITEMS&&r.claimAutoAmount&&r.claim.items.length===1)r.claim.items[0].amount=moneyValue(r.values.amount);
   if(result.qr){applyQRToBatchRow(r,result.qr);if(AUTO_FILL_CLAIM_ITEMS){r.qrObj=result.qr;r.qrSnap=claimSnapshot(r.claim.items)}}r.ocrVendor=result.data.vendor||'';r.uncertain=result.uncertain;
-  if(validTax(r.values.taxId)){await verifyBatchSeller(i,result.data.vendor||'');if(r.registryVerified)r.uncertain=(r.uncertain||[]).filter(k=>k!=='vendor');}
+  if(validTax(r.values.taxId)){await btRun('lookup',i,()=>verifyBatchSeller(i,result.data.vendor||''));if(r.registryVerified)r.uncertain=(r.uncertain||[]).filter(k=>k!=='vendor');}
   else {r.registryVerified=false;r.vendorSource=(result.taxNote||'未讀到賣方統編')+'；'+(r.ocrVendor?'OCR 廠商名稱待核對':'請人工填入廠商名稱');}
   let n=batchKeys.filter(k=>r.values[k]!==undefined&&r.values[k]!=='').length;r.note=result.pdf?`📄 PDF 電子發票讀取 ${n}/5 欄（直接讀 PDF 裡的文字，不是文字辨識：發票號碼、日期、含稅金額不會讀錯）${result.pdf.sales&&result.pdf.tax?`；金額：未稅 ${result.pdf.sales}＋營業稅 ${result.pdf.tax}＝含稅 ${result.pdf.amount}（請款項目金額用含稅總額）`:''}${result.pdf.sellerTaxId?'':'；賣方統編不在 PDF 文字裡，改用文字辨識讀印章，請核對'}${result.pdf.notes.filter(x=>/對不起來/.test(x)).map(x=>'；⚠ '+x).join('')}；請核對`:result.qr?`發票 QR code 讀取 ${n}/5 欄（廠商名稱由統編查詢）；${r.qrNote}；請核對`:`⚠ 沒讀到發票 QR code，改用文字辨識 ${n}/5 欄（${result.cloud?'雲端 Google 先讀好的文字，沒有本機多輪比對':result.rounds+' 輪'}，比 QR code 容易讀錯）${r.uncertain?.length?'；⚠ 需核對（多輪結果不一致，或統編沒通過檢查碼、可能讀錯一個數字）：'+r.uncertain.map(k=>({invoiceDate:'日期',invoiceNo:'號碼',taxId:'統編',vendor:'廠商',amount:'金額'})[k]).join('、'):''}；請逐欄核對原圖`;}
   catch(err){r.error='辨識失敗：'+(err.message||String(err))+'；可手動填寫';r.selected=false}
   if(!r.error){const extra=[r.uprightNote,r.docNote,r.stampNote].filter(Boolean);if(extra.length)r.note=extra.join('；')+'；'+(r.note||'')}
-  if(!r.error&&cardDetectOn())await cardDetectRow(r);   // 執行長發票：偵測卡號（末 4 碼 7170＝公司卡 → N；其他卡 → Y 填卡號；沒有卡號 → Y 填現金）
-  running.delete(i);doneN++;renderBatch();progress();
+  if(!r.error)earlyDup.add(r);   // 發票號碼有了就先送後端比重複（和下面的卡號偵測同時進行，收尾時只剩取結果）
+  if(!r.error&&cardDetectOn())await btRun('card',i,()=>cardDetectRow(r));   // 執行長發票：偵測卡號（末 4 碼 7170＝公司卡 → N；其他卡 → Y 填卡號；沒有卡號 → Y 填現金）
+  running.delete(i);doneN++;btRow(i,'end');renderBatch();progress();
  };
- try{await runLimited(batchRows.map((_,i)=>i),laneN,scanRow)}finally{await shrinkOcrPool()}
+ try{await runLimited(batchRows.map((_,i)=>i),laneN,scanRow)}finally{btMark('lanesDone');await shrinkOcrPool()}
  // QR 都讀完後，依序用文字辨識補每張的附餐明細（讀不到就維持 QR 的結果；使用者若已改過請款項目就不覆蓋）
  for(let i=0;i<batchRows.length;i++){
   const r=batchRows[i];if(!r.qrObj||r.saved)continue;
@@ -4174,8 +4246,8 @@ el('batchScan').addEventListener('click',async()=>{
   batchProgress(`已處理 ${batchRows.length} 張：QR code 讀到 ${nQR} 張`+(nPDF?`；PDF 電子發票直接讀文字 ${nPDF} 張（發票號碼、日期、金額不是辨識出來的，不會讀錯）`:'')+(ocrIdx.length?`；沒讀到 QR code、改用文字辨識 ${ocrIdx.length} 張（第 ${ocrIdx.map(i=>i+1).join('、')} 張，比較容易讀錯，請逐欄核對，或對準 QR code 重拍）`:'')+'；辨識不完整的發票請手動補上欄位。【還沒有存檔】核對每一張之後，按下面的「儲存勾選項目為草稿」或「勾選項目送出簽核」才會存（辨識完不會自動存成草稿）。');}
  // 「匯入檢查完就要有發票編號」（使用者 2026-11-19）：先向後端預留編號，顯示在每張旁邊（存檔時認領）
  // 重複的先取消勾選（使用者 2026-11-20：「若有重覆的自動取消不匯入」）：不預留編號、不存；畫面上的勾選與說明馬上更新
- const dupRows=batchCancelDuplicates();for(const n of await batchServerDupCheck())dupRows.push(n);if(dupRows.length)renderBatch();   // 先比本機（含同批前面的），再問後端用全部發票比
- const nSerial=await batchReserveSerials();
+ const dupRows=batchCancelDuplicates();for(const n of await btRun('dup',null,()=>batchServerDupCheck(earlyDup)))dupRows.push(n);if(dupRows.length)renderBatch();   // 先比本機（含同批前面的），再問後端用全部發票比
+ const nSerial=await btRun('serial',null,()=>batchReserveSerials());
  // 辨識完不自動存草稿（使用者 2026-11-20：「幫我改成不存草稿但雲端有多少照片一次匯入」；同日稍早的「辨識完整頁自動存草稿」撤回）：留在清單讓人核對，按「儲存勾選項目為草稿」或「勾選項目送出簽核」才存。batchAutoDraft 函式保留但不再呼叫。
  {let msg=el('batchProgress').textContent;
   const paidRows=batchRows.map((r,i)=>r.dupCancelled&&r.dupKind==='paid'?i+1:0).filter(Boolean),otherDup=dupRows.filter(n=>!paidRows.includes(n));
@@ -4184,6 +4256,7 @@ el('batchScan').addEventListener('click',async()=>{
   if(dupRows.length)msg+='（說明在各張上）';
   if(nSerial)msg+=`　已替 ${nSerial} 張發票編好發票編號（標題旁邊「編號 ○○○」），可以先寫在紙本發票上；存檔時沿用這個號碼，沒存的號碼會空著。`;
   batchProgress(msg)}
+ batchTimingShow(btFinish());   // 耗時明細：畫面上「⏱ 辨識耗時」可展開，也記在 window.__lastBatchTiming
  batchNotifyDone();   // 全部匯入、辨識、預留編號都做完：跳出訊息讓使用者知道可以開始確認（使用者 2026-11-20）
 });
 // ===== ☁ 雲端資料夾匯入（執行長發票頁）=====
@@ -4291,6 +4364,7 @@ async function cloudInboxImport(all){
  if(every){if(!confirm('雲端共有 '+list.length+' 張新發票（'+cloudFolders().size+' 個資料夾），要全部一次匯入嗎？\n\n張數多的時候下載與辨識要花一段時間，請不要關閉網頁；辨識完不會自動存草稿，由你核對後再存。'+(unsaved?'\n\n⚠ 批次清單裡還有沒存成草稿的發票，匯入會取代它們（已存成草稿的不會消失）。':'')))return}
  else if(unsaved&&!confirm('批次清單裡還有沒存成草稿的發票，匯入會取代它們（已存成草稿的不會消失，下次打開會還原），是否繼續？'))return;
  c.busy=true;
+ try{if(cardDetectOn())ocrWarmUp()}catch(_){}   // 下載的同時把文字辨識引擎建好（下載完開始辨識時不用再等）；失敗不影響匯入
  const got=new Array(list.length),failed=[];let done=0,bytes=0;const t0=Date.now();
  const nCloud=list.filter(f=>f.cloud).length;   // 雲端已經用 Google 先讀好文字的
  const prog=()=>{c.progress='正在從雲端資料夾下載發票… '+done+'/'+list.length+(bytes?'（已下載 '+(bytes/1048576).toFixed(1)+' MB）':'')+(nCloud?'（其中 '+nCloud+' 張雲端已先讀好，辨識會比較快）':'');renderCloudInbox()};prog();
@@ -4315,7 +4389,7 @@ async function cloudInboxImport(all){
     catch(e){lose(f,e)}
    }
   });
-  try{console.info('[雲端下載] '+got.filter(Boolean).length+'/'+list.length+' 張、'+(bytes/1048576).toFixed(1)+' MB、'+((Date.now()-t0)/1000).toFixed(1)+' 秒')}catch(_){}
+  try{console.info('[雲端下載] '+got.filter(Boolean).length+'/'+list.length+' 張、'+(bytes/1048576).toFixed(1)+' MB、'+((Date.now()-t0)/1000).toFixed(1)+' 秒');bt.downloadMs=Date.now()-t0;bt.downloadAt=Date.now()}catch(_){}
   const ok=got.filter(Boolean);
   if(!ok.length){c.err='下載失敗：'+(failed[0]||'');return}
   const dt=new DataTransfer();
@@ -4348,7 +4422,7 @@ document.addEventListener('click',e=>{
  if(b.id==='cloudInboxImport')cloudInboxImport();
  else if(b.id==='cloudInboxImportAll')cloudInboxImport(true);
  else if(b.id==='cloudInboxRefresh')cloudInboxRefresh(true);
- else if(b.id==='cloudInboxToggle'){cloudInbox.open=!cloudInbox.open;renderCloudInbox()}
+ else if(b.id==='cloudInboxToggle'){cloudInbox.open=!cloudInbox.open;renderCloudInbox();try{if(cloudInbox.open&&cloudInbox.files.length&&cardDetectOn())ocrWarmUp()}catch(_){}}   // 打開清單：先把文字辨識引擎建好（5 分鐘沒開始辨識就收掉）
  else if(b.id==='cloudInboxAll'||b.id==='cloudInboxNone'){const all=b.id==='cloudInboxAll';cloudInbox.sel.clear();if(all)(cloudFolders().get(cloudCurFolder())||[]).forEach(f=>cloudInbox.sel.add(f.id));$('cloudInbox').querySelectorAll('input[data-cid]').forEach(i=>{i.checked=all});cloudInboxCount()}
  else if(b.classList.contains('cloud-prev'))cloudPreview(b.dataset.cid);
 });
@@ -4591,13 +4665,43 @@ function markDuplicate(r,ex,statusNames){
 }
 // ===BATCHDRAFT-END
 // 後端用全部發票再比一次（使用者 2026-11-23：員工只看得到自己的發票，同事請過的本機比不到；後端只回有沒有）：比到的一樣標「已請款」、取消勾選；回傳被取消的是第幾張
-async function batchServerDupCheck(){
+// ===DUPEARLY-BEGIN
+// 後端比對重複發票「提早做」（使用者 2026-12-04「先做 1＋2＋3」之 2：辨識完的收尾原本是 查重複 → 預留編號，兩次後端往返排隊做）：
+// 每一張辨識出發票號碼就先丟給後端比（和這張自己的卡號偵測同時進行），全部辨識完時大多已經有結果，收尾只剩預留編號一次往返。
+// 同時只送一個請求，等的時候新來的累積成下一批（一批最多 300 張）；請求失敗就不記結果，收尾時照舊再問一次；結果只在「發票號碼、統編都沒變」時採用。
+function makeEarlyDup(callFn,normFn){
+ const queue=[],res=new Map();let running=null;
+ const keyOf=r=>normFn(r.values.invoiceNo)+'|'+String(r.values.taxId||'').trim();
+ const pump=async()=>{
+  try{
+   while(queue.length){
+    const part=queue.splice(0,300),keys=part.map(keyOf);
+    try{
+     const o=await callFn('dupCheck',{items:part.map(r=>({invoiceNo:r.values.invoiceNo,taxId:r.values.taxId,id:r.draftId||''}))}),flags=(o&&o.dups)||[];
+     part.forEach((r,j)=>{if(typeof flags[j]==='boolean')res.set(r,{key:keys[j],dup:flags[j]})});
+    }catch(e){/* 這一批沒有結果：收尾時照舊再問 */}
+   }
+  }finally{running=null}
+ };
+ return {
+  add(r){if(!r||r.error||!r.values||!normFn(r.values.invoiceNo))return;queue.push(r);if(!running)running=Promise.resolve().then(pump)},
+  async settle(){while(running)await running},
+  get(r){const x=res.get(r);return x&&x.key===keyOf(r)?x:null}
+ };
+}
+// ===DUPEARLY-END
+async function batchServerDupCheck(early){
  const rows=batchRows.map((r,i)=>[r,i]).filter(([r])=>r.selected&&!r.saved&&!r.error&&!r.draftId&&!r.dupCancelled&&dupNorm(r.values.invoiceNo)),dups=[];
- try{for(let k=0;k<rows.length;k+=300){
-   const part=rows.slice(k,k+300),res=await InvCloud.call('dupCheck',{items:part.map(([r])=>({invoiceNo:r.values.invoiceNo,taxId:r.values.taxId,id:r.draftId||''}))}),flags=(res&&res.dups)||[];
+ try{
+  if(early)await early.settle();   // 提早送出的比對先等做完（大多已經好了）
+  const todo=[];
+  for(const p of rows){const x=early&&early.get(p[0]);if(x){if(x.dup){markDuplicate(p[0],{invoiceNo:p[0].values.invoiceNo,status:'',invoiceDate:''},names);dups.push(p[1]+1)}}else todo.push(p)}   // 提早比過、號碼沒變的直接用結果；其餘照舊現在問
+  for(let k=0;k<todo.length;k+=300){
+   const part=todo.slice(k,k+300),res=await InvCloud.call('dupCheck',{items:part.map(([r])=>({invoiceNo:r.values.invoiceNo,taxId:r.values.taxId,id:r.draftId||''}))}),flags=(res&&res.dups)||[];
    part.forEach(([r,i],j)=>{if(flags[j]){markDuplicate(r,{invoiceNo:r.values.invoiceNo,status:'',invoiceDate:''},names);dups.push(i+1)}});
-  }}catch(e){console.warn('後端比對發票號碼失敗（存檔時後端還會擋）：',e&&e.message)}
- return dups;
+  }
+ }catch(e){console.warn('後端比對發票號碼失敗（存檔時後端還會擋）：',e&&e.message)}
+ return dups.sort((a,b)=>a-b);
 }
 // 重複的先取消勾選（在預留發票編號與存草稿之前做，重複的就不會白白占一個編號、也不會上傳照片）：回傳被取消的是第幾張
 function batchCancelDuplicates(){
