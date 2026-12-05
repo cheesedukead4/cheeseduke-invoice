@@ -22,6 +22,21 @@
   var JSQR_BUDGET_MS = 6000; // jsQR 最多花這麼久（至少會跑完第一輪），超過就不跑剩下的輪次（zxing 已經先掃過了）
   var JSQR_BUDGET_NOTHING_MS = 1200; // zxing 一個能解的 QR code 都沒讀到時，jsQR 只給這麼久（第一輪一定跑）
 
+  // 讓出主執行緒（2026-12-04 使用者：「在辨識中，也在簽呈的其他頁面操作，進行其他工作」）：
+  // QR 掃描是在主執行緒跑的（zxing 與 jsQR 的運算、畫布取像素都是同步的），zxing 每一輪的 await 其實是「馬上就好」的 promise，不會讓畫面有機會處理點擊與重畫，
+  // 所以大張照片（尤其是沒有 QR code 的收據，要掃完四塊、橫帶、九個小塊）一次會連續卡住 1～4 秒，這時換頁、打字都要等。
+  // 每一輪之間 await yieldToMain()：用 MessageChannel 排一個新的工作，輪到的時候瀏覽器先處理等著的點擊／打字／畫面更新。
+  // 不用 setTimeout(0)：分頁在背景時瀏覽器會把計時器拉到每秒最多一次，一張收據 10 幾輪就多等 10 幾秒；MessageChannel 不受這個限制。
+  // 只在真的瀏覽器裡用（有 document 與 requestAnimationFrame）；測試環境或沒有 MessageChannel 就退回 setTimeout(0)
+  var yieldCh = null, yieldQ = [];
+  function yieldToMain() {
+    return new Promise(function (resolve) {
+      if (typeof MessageChannel === 'undefined' || !root.document || typeof root.requestAnimationFrame !== 'function') { setTimeout(resolve, 0); return; }
+      if (!yieldCh) { yieldCh = new MessageChannel(); yieldCh.port1.onmessage = function () { var f = yieldQ.shift(); if (f) f(); }; }
+      yieldQ.push(resolve); yieldCh.port2.postMessage(0);
+    });
+  }
+
   // ---------- 解析 ----------
   function asBytes(x) {
     if (x instanceof Uint8Array) return x;
@@ -271,12 +286,13 @@
     for (var y = y0; y <= y1; y++) for (var x = x0; x <= x1; x++) { var k = (y * w + x) * 4; d[k] = d[k + 1] = d[k + 2] = 255; d[k + 3] = 255; }
   }
   // 讀一塊區域。scale 盡量用 1（原始像素）或整數倍：jsQR 對「非整數倍的縮放」很敏感（實測 1.33 倍會讀不到）
-  function scanRegion(jsQR, src, sx, sy, sw, sh, scale, inversion, found) {
+  async function scanRegion(jsQR, src, sx, sy, sw, sh, scale, inversion, found) {
     var c = newCanvas(sw * scale, sh * scale), ctx = c.getContext('2d', { willReadFrequently: true });
     ctx.imageSmoothingEnabled = scale < 1; // 放大時不平滑，保持方塊邊緣銳利；縮小時才平滑
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
     var img = ctx.getImageData(0, 0, c.width, c.height);
     for (var k = 0; k < 4; k++) {
+      await yieldToMain();   // 畫圖＋取像素之後、每次 jsQR（0.1～0.5 秒）之間都讓一次
       var r = jsQR(img.data, c.width, c.height, { inversionAttempts: inversion });
       if (!r) break;
       found.push(Uint8Array.from(r.binaryData && r.binaryData.length ? r.binaryData : new TextEncoder().encode(r.data)));
@@ -300,6 +316,7 @@
       ctx.imageSmoothingEnabled = p[4] < 1; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
       ctx.drawImage(canvas, p[0], p[1], p[2], p[3], 0, 0, c.width, c.height);
       var img = ctx.getImageData(0, 0, c.width, c.height);
+      await yieldToMain();   // 畫圖＋取像素（大圖 0.1～0.3 秒）之後、解碼之前各讓一次，畫面不會連續卡住
       for (var j = 0; j < 2 && !done(); j++) {
         try {
           var probe = i === 0;
@@ -309,6 +326,7 @@
             else if (probe && r.position && Math.abs(r.position.bottomRight.x - r.position.topLeft.x) > 20) found._sawQR = true; // 看得到 QR、解不出來
           });
         } catch (e) { /* 這一輪失敗就換下一輪 */ }
+        await yieldToMain();
       }
       c.width = c.height = 0;
       // 大張照片、原始像素掃完（兩種二值化）一個能解的 QR code 都沒有 → 照片上多半沒有 QR code（收據）。後面切塊、放大的十幾輪（每輪都要重畫、取像素，大圖每輪 0.2～0.4 秒）縮減：
@@ -322,19 +340,20 @@
   // 把照片切成上下重疊的橫帶、放大 3～4 倍、拉伸對比（有的還要銳利化）之後，7 張全部讀得到。
   // 只在前面每一輪都沒讀齊時才跑，所以不影響原本就讀得到的照片
   function enhGray(d, n) { var g = new Float32Array(n); for (var i = 0; i < n; i++) g[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]; return g; }
-  function boxBlurOnce(src, w, h, r) {
+  async function boxBlurOnce(src, w, h, r) {   // 上千萬像素的陣列：橫向、直向各要 0.2～0.3 秒，中間讓一次（只有 scanEnhanced 在用）
     var tmp = new Float32Array(src.length), out = new Float32Array(src.length), x, y, s, row, k = 2 * r + 1;
     for (y = 0; y < h; y++) {
       row = y * w; s = 0; for (x = -r; x <= r; x++) s += src[row + Math.min(w - 1, Math.max(0, x))];
       for (x = 0; x < w; x++) { tmp[row + x] = s / k; s += src[row + Math.min(w - 1, x + r + 1)] - src[row + Math.max(0, x - r)]; }
     }
+    await yieldToMain();
     for (x = 0; x < w; x++) {
       s = 0; for (y = -r; y <= r; y++) s += tmp[Math.min(h - 1, Math.max(0, y)) * w + x];
       for (y = 0; y < h; y++) { out[y * w + x] = s / k; s += tmp[Math.min(h - 1, y + r + 1) * w + x] - tmp[Math.max(0, y - r) * w + x]; }
     }
     return out;
   }
-  function enhUnsharp(g, w, h, r, amount) { var bl = boxBlurOnce(boxBlurOnce(g, w, h, r), w, h, r), o = new Float32Array(g.length); for (var i = 0; i < g.length; i++) o[i] = g[i] + amount * (g[i] - bl[i]); return o; }
+  async function enhUnsharp(g, w, h, r, amount) { var b1 = await boxBlurOnce(g, w, h, r), bl = await boxBlurOnce(b1, w, h, r), o = new Float32Array(g.length); await yieldToMain(); for (var i = 0; i < g.length; i++) o[i] = g[i] + amount * (g[i] - bl[i]); return o; }
   // 對比拉伸：把第 2% 到第 98% 的亮度拉到 0～255，回傳 RGBA
   function enhStretch(g) {
     var hist = new Uint32Array(256), i, n = g.length;
@@ -356,18 +375,21 @@
       var sy = Math.max(0, Math.min(H - sh, Math.round(H * offs[o]))), cw = W * up, ch = sh * up, c = newCanvas(cw, ch), ctx = c.getContext('2d', { willReadFrequently: true });
       ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
       ctx.drawImage(canvas, 0, sy, W, sh, 0, 0, cw, ch);
+      await yieldToMain();
       var g = enhGray(ctx.getImageData(0, 0, cw, ch).data, cw * ch);
       c.width = c.height = 0;
+      await yieldToMain();
       for (var v = 0; v < 2 && !done(); v++) {
-        var arr = enhStretch(v ? enhUnsharp(g, cw, ch, up * 2, 1.5) : g);   // 先只拉伸對比；不行再加銳利化
+        var arr = enhStretch(v ? await enhUnsharp(g, cw, ch, up * 2, 1.5) : g);   // 先只拉伸對比；不行再加銳利化（上千萬像素的陣列，這兩步各要 0.3～0.9 秒，銳利化內部每個階段之間都讓）
+        await yieldToMain();
         var img = typeof ImageData !== 'undefined' ? new ImageData(arr, cw, ch) : { data: arr, width: cw, height: ch, colorSpace: 'srgb' };
         for (var j = 0; j < 2 && !done(); j++) {
           try {
             var res = await Z.readBarcodes(img, { formats: ['QRCode'], binarizer: j ? 'GlobalHistogram' : 'LocalAverage', tryHarder: true, tryRotate: true, tryInvert: true, tryDownscale: true, maxNumberOfSymbols: 4 });
             res.forEach(function (r) { if (r.isValid && r.bytes && r.bytes.length) { addUnique(found, Uint8Array.from(r.bytes)); noteAngle(found, r.position); } });
           } catch (e) { /* 這一輪失敗就換下一輪 */ }
+          await yieldToMain();
         }
-        await new Promise(function (r) { setTimeout(r, 0); }); // 讓畫面有機會更新
       }
     }
   }
@@ -417,10 +439,10 @@
     for (var i = 0; jsQR && i < passes.length && !done(); i++) {
       if (i > 0 && Date.now() - t0 > jsBudget) break; // 超過時間預算：剩下的輪次不跑了
       var p = passes[i], tmp = [];
-      try { scanRegion(jsQR, canvas, p[0], p[1], p[2], p[3], p[4], p[5], tmp); } catch (e) { /* 這一輪失敗就換下一輪 */ }
+      try { await scanRegion(jsQR, canvas, p[0], p[1], p[2], p[3], p[4], p[5], tmp); } catch (e) { /* 這一輪失敗就換下一輪 */ }
       tmp.forEach(function (b) { addUnique(found, b); });
       (tmp.angles || []).forEach(function (a) { (found.angles = found.angles || []).push(a); });
-      await new Promise(function (r) { setTimeout(r, 0); }); // 讓畫面有機會更新
+      await yieldToMain(); // 讓畫面有機會更新
     }
     // 第三道：強化讀取（看得到 QR code、解不出來才跑）
     if (zxOk && !done() && (found._sawQR || parse(found))) { try { await scanEnhanced(await ensureZXing(), canvas, found, done); } catch (e) { console.warn('強化讀取失敗', e); } }

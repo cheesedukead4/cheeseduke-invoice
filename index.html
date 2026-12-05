@@ -400,7 +400,7 @@ dialog{border:1px solid var(--cd-gold-deep)}
     <div class="auth-warn"><b>資料安全：</b>簽呈、發票、金額與存摺影本存在公司的 Google 雲端硬碟，系統會依你的角色與部門過濾可見範圍，並檢查簽核順序。請勿在公用電腦登入，離開座位請先登出。</div>
   </div>
 </div>
-<datalist id="acctCodeList"></datalist><datalist id="acctNameList"></datalist><script src="config.js?v=ce0fe7cf"></script><script src="js/cloud.js?v=3b324df8"></script><script src="js/lazy-libs.js?v=8f101f03"></script><script src="js/image-zoom.js?v=c70fc93c"></script><script src="js/einvoice-qr.js?v=0cfe0722"></script><script src="js/quick-judge.js?v=61bbe864"></script><script src="js/ceo-judge.js?v=765c0cf6"></script>
+<datalist id="acctCodeList"></datalist><datalist id="acctNameList"></datalist><script src="config.js?v=ce0fe7cf"></script><script src="js/cloud.js?v=3b324df8"></script><script src="js/lazy-libs.js?v=8f101f03"></script><script src="js/image-zoom.js?v=c70fc93c"></script><script src="js/einvoice-qr.js?v=d368e87b"></script><script src="js/quick-judge.js?v=61bbe864"></script><script src="js/ceo-judge.js?v=765c0cf6"></script>
 <script src="js/card-detect.js?v=79cf21e8"></script>
 <script src="js/doc-type.js?v=9ddce6b6"></script>
 <script src="js/upright.js?v=86e034fb"></script>
@@ -621,6 +621,7 @@ dialog{border:1px solid var(--cd-gold-deep)}
 <dialog id="memoDetail" style="width:min(820px,96vw);max-width:min(820px,96vw)"><div class="flex"><h2 style="margin:0" id="memoDetailTitle">簽呈</h2><div class="spacer"></div><button type="button" id="memoDetailClose">關閉</button></div><div id="memoDetailBody" style="margin-top:12px"></div></dialog>
 <dialog id="detailDialog"><div class="flex"><h2 style="margin:0">發票明細及歷程</h2><div class="spacer"></div><button onclick="document.getElementById('detailDialog').close()">關閉</button></div><div id="detailBody" style="margin-top:16px"></div></dialog>
 <dialog id="batchDoneDialog" style="width:min(520px,94vw);max-width:min(520px,94vw);height:fit-content;max-height:90vh"><h2 style="margin:0 0 10px">✅ 匯入與辨識全部完成</h2><div id="batchDoneBody"></div><div class="actions" style="margin-top:14px"><button class="primary" id="batchDoneGo" type="button">開始確認</button><button id="batchDoneClose" type="button">先關閉</button></div></dialog>
+<div id="batchFloat" role="status" aria-live="polite" style="display:none;position:fixed;right:16px;bottom:16px;z-index:60;width:min(340px,92vw);box-sizing:border-box;background:#fff;border:1px solid #b9c7bd;border-left:5px solid #2f6f4f;border-radius:10px;box-shadow:0 6px 22px rgba(0,0,0,.2);padding:10px 12px;font-size:14px;line-height:1.5"><div id="batchFloatText"></div><div class="actions" style="margin-top:8px;display:flex;gap:8px;justify-content:flex-end"><button class="primary" id="batchFloatGo" type="button">回到辨識頁</button><button id="batchFloatClose" type="button">關閉</button></div></div>
 <script>
 'use strict';const DB='invoice_cloud_cache_v1', STORE='invoices', OSTORE='organization', ASTORE='accounts', USTORE='users', LSTORE='ledger_account_history';let database;let current=[];let detailURLs=[];const $=id=>document.getElementById(id);const fmt=v=>new Intl.NumberFormat('zh-TW',{maximumFractionDigits:2}).format(Number(v)||0);const datestr=()=>new Date().toISOString().slice(0,10);const esc=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));const names={draft:'草稿',pending:'待主管簽核',executive_pending:'待執行長簽核',approved:'待財務覆核',finance_ok:'已覆核／待付款',rejected:'已退回',paid:'已付款'};const roleNames={staff:'員工',manager:'部門主管',executive:'執行長',finance:'財務人員',admin:'系統管理者'};
 
@@ -1287,7 +1288,7 @@ async function verifySingleSeller(force=false){
 $('taxId').addEventListener('change',()=>verifySingleSeller());
 $('verifySellerTax').addEventListener('click',()=>verifySingleSeller(true));
 const uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now()+'_'+Math.random().toString(36).slice(2);const now=()=>new Date().toLocaleString('zh-TW',{hour12:false});function audit(item,action,reason=''){item.history??=[];item.history.push({at:now(),actor:(($('actorName').value||'').trim()||roleNames[$('role').value])+'（'+roleNames[$('role').value]+'）',action,reason})}function badge(status){return `<span class="chip ${['pending','approved','rejected','draft','paid'].includes(status)?status:''}">${names[status]||status}</span>`}function toast(s){alert(s)}function can(...roles){return !!authUser&&roles.includes(authUser.role)}
-function tab(id){if(!authUser)return;if(id==='form:invoice')id=groupFirstPage('invoice');else if(id==='mod:system')id=groupFirstPage('system');else if(id==='mod:finance')id=groupFirstPage('finance');if(id==='batch'){id='entry';setEntryMode('batch')}if(!canPage(id))return toast('此帳號未獲授權使用這個頁面');curPage=id;document.body.dataset.view=(id==='entry'||id==='ceoentry')?'entry':'';if(id==='dbadmin')renderDbAdmin();if(id==='entry'||id==='ceoentry')applyEntryMode(id==='ceoentry'?'ceo':'normal');const viewId=id==='ceoentry'?'entry':isFormPage(id)?'memoPage':id;if(id==='organization')renderOrg();if(id==='accounts')renderAccounts();if(id==='flows')loadFlows();document.querySelectorAll('.view').forEach(el=>el.classList.toggle('hide',el.id!==viewId));document.querySelectorAll('.tab').forEach(el=>el.classList.toggle('active',el.dataset.tab===id));if(isFormPage(id)&&window.memoShow)memoShow(id);applyNav();render();if((id==='home'||isFormPage(id))&&window.memoRefresh)memoRefresh();if((id==='entry'||id==='ceoentry')&&window.restoreBatchDrafts)restoreBatchDrafts()}document.querySelectorAll('.tab').forEach(el=>el.onclick=()=>tab(el.dataset.tab));
+function tab(id){if(!authUser)return;if(id==='form:invoice')id=groupFirstPage('invoice');else if(id==='mod:system')id=groupFirstPage('system');else if(id==='mod:finance')id=groupFirstPage('finance');if(id==='batch'){id='entry';setEntryMode('batch')}if(!canPage(id))return toast('此帳號未獲授權使用這個頁面');curPage=id;document.body.dataset.view=(id==='entry'||id==='ceoentry')?'entry':'';if(id==='dbadmin')renderDbAdmin();if(id==='entry'||id==='ceoentry')applyEntryMode(id==='ceoentry'?'ceo':'normal');const viewId=id==='ceoentry'?'entry':isFormPage(id)?'memoPage':id;if(id==='organization')renderOrg();if(id==='accounts')renderAccounts();if(id==='flows')loadFlows();document.querySelectorAll('.view').forEach(el=>el.classList.toggle('hide',el.id!==viewId));document.querySelectorAll('.tab').forEach(el=>el.classList.toggle('active',el.dataset.tab===id));if(isFormPage(id)&&window.memoShow)memoShow(id);applyNav();render();if((id==='home'||isFormPage(id))&&window.memoRefresh)memoRefresh();if((id==='entry'||id==='ceoentry')&&window.restoreBatchDrafts)restoreBatchDrafts();if(window.batchViewSync)batchViewSync()}document.querySelectorAll('.tab').forEach(el=>el.onclick=()=>tab(el.dataset.tab));
 async function migrateCEOManagedPending(){
  if(!orgCEO)return 0;
  const records=await all();let updated=0;
@@ -3612,13 +3613,51 @@ async function runLimited(items,limit,fn){
  await Promise.all(Array.from({length:Math.max(1,Math.min(limit,items.length))},lane));
  return results;
 }
+// ===== 🖼 辨識用縮圖（使用者 2026-12-04「先做縮圖和少開引擎」）=====
+// 手機原圖 3000～4000 像素寬（1200 萬像素），文字辨識三輪（soft／sharp／binary）原本每一輪各自把整張原圖解碼、畫成 1200 萬像素的畫布再辨識；
+// 同時 4～5 張一起做，頁面記憶體會衝到 1.7GB、引擎裡的暫存也跟著脹大（電腦剩餘記憶體不多時就開始換頁、整個變慢）。
+// 現在：長邊超過上限（預設 2600，ocrMaxSide）的照片，只解碼一次、縮到上限，三輪共用這一張縮好的圖；長邊 2200 以下的小圖照舊放大到 2200（上限以下的行為不變）。
+// 只影響「文字辨識用的圖」：QR code 掃描、轉正、大章統編、卡號偵測的取樣、存進附件的照片都還是原圖。localStorage「cd.ocrcap」可以調整（0＝不縮，維持原樣）。
+const OCR_CAP_DEFAULT=2600,OCR_CAP_MIN=1200;
+function ocrMaxSide(){
+ let v=OCR_CAP_DEFAULT;
+ try{const s=typeof localStorage!=='undefined'?localStorage.getItem('cd.ocrcap'):null;if(s!==null&&s!==''&&Number.isFinite(+s))v=+s}catch(_){}
+ return v>0?Math.max(OCR_CAP_MIN,Math.round(v)):0;   // 0＝不縮；太小的值（會讓字小到讀不出來）拉到下限
+}
+// 長邊 m 的照片畫成辨識用畫布時的倍率：超過上限就縮到上限；否則和原本一樣（小圖放大到 2200、最多 3 倍；上限比 2200 小就放大到上限）
+function ocrScaleFor(w,h,cap){
+ const m=Math.max(w,h,1);
+ if(cap>0&&m>cap)return cap/m;
+ return Math.min(3,Math.max(1,(cap>0?Math.min(2200,cap):2200)/m));
+}
+// 同時最多 limit 件在做「整張原圖解碼」（一張 1200 萬像素的照片解碼後約 48MB，5 張同時解會讓記憶體瞬間多出 240MB 以上）；解碼很快，排隊幾乎不影響時間
+const imgGate={n:0,q:[]};
+async function withImageGate(fn,limit){
+ const lim=limit>0?limit:2;
+ while(imgGate.n>=lim)await new Promise(r=>imgGate.q.push(r));
+ imgGate.n++;
+ try{return await fn()}finally{imgGate.n--;const nx=imgGate.q.shift();if(nx)nx()}
+}
+// 辨識用的底圖：圖檔只解碼一次；需要縮的就縮成一張畫布（解碼出來的整張大圖馬上放掉），不用縮的就直接用解碼出來的圖。回傳的圖由呼叫的人用 ocrBaseFree 放掉
+async function ocrBase(file,cap){
+ return await withImageGate(async()=>{
+  const bmp=await createImageBitmap(file);   // 照 EXIF 方向轉正（和原本每一輪各自解碼時一樣）
+  const s=ocrScaleFor(bmp.width,bmp.height,cap);
+  if(s>=1)return bmp;
+  const c=document.createElement('canvas');c.width=Math.max(1,Math.round(bmp.width*s));c.height=Math.max(1,Math.round(bmp.height*s));
+  const g=c.getContext('2d');g.imageSmoothingQuality='high';g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(bmp,0,0,c.width,c.height);
+  if(bmp.close)bmp.close();return c;
+ });
+}
+function ocrBaseFree(b){if(!b)return;if(b.close)b.close();else if(typeof b.width==='number'){b.width=0;b.height=0}}
 // ===OCR-POOL-END
 // QR code 只存品名、數量、單價；證明聯下方「交易明細」才印出套餐底下的 (附)… 與去冰／無糖等行。
 // QR 讀完、表單填好之後，在背景用文字辨識把這些行補進該品項的項目說明（單行頁面用 psm 6 對這種直式小票最準；讀不到就維持 QR 的結果）
 async function ocrReceiptText(file,variant='soft'){
- const w=await getWorker(),source=await loadImage(file);let canvas=null;
- try{canvas=await prepareVariant(source,variant);await w.setParameters({tessedit_pageseg_mode:'6'});return (await w.recognize(canvas)).data.text||''}
- finally{await w.setParameters({tessedit_pageseg_mode:'3'}).catch(()=>{});if(canvas){canvas.width=0;canvas.height=0}if(source instanceof HTMLCanvasElement){source.width=0;source.height=0}}
+ // 向引擎池借引擎（不直接拿 getWorker() 那一個：它同時是引擎池的第一個，辨識進行中的批次、別頁的單張辨識若同時在用，辨識模式的設定會互相蓋掉）
+ const source=await loadImage(file);let canvas=null;
+ try{canvas=await prepareVariant(source,variant);const c=canvas;return await withOcrWorker(async w=>{await w.setParameters({tessedit_pageseg_mode:'6'});return (await w.recognize(c)).data.text||''})}
+ finally{if(canvas){canvas.width=0;canvas.height=0}if(source instanceof HTMLCanvasElement){source.width=0;source.height=0}}
 }
 async function enrichQRDetails(file,qr){
  try{
@@ -3824,6 +3863,7 @@ function setEntryMode(mode){
  el('modeBatch').classList.toggle('primary',batch);
  el('modeHint').textContent='目前：'+(batch?'批次登錄（每張一筆）':'單筆登錄');
  selectEntryCard(mode);
+ batchViewSync();
 }
 function showCSVEntry(){
  el('singleMode').classList.add('hide');el('batchMode').classList.add('hide');
@@ -3835,8 +3875,14 @@ el('chooseCSV').addEventListener('click',showCSVEntry);
 el('modeSingle').addEventListener('click',()=>{if(el('files').files.length>1){if(!confirm('已選擇多張發票，切換單筆模式前將清空檔案選擇，是否繼續？'))return;el('files').value='';}setEntryMode('single')});
 el('modeBatch').addEventListener('click',()=>setEntryMode('batch'));
 window.setEntryMode=setEntryMode; // 主程式的 editItem（編輯草稿）與 tab('batch') 也要用到
+// 辨識或存檔進行中（batchBusy）不小心關掉分頁、按重新整理：先問一聲（辨識結果還沒存，關掉就全部重來；可以切去別的頁面做事，但不能關掉這個分頁）
+window.addEventListener('beforeunload',e=>{if(batchBusy){e.preventDefault();e.returnValue=''}});
 // ===== 批次 OCR：每一個檔案對應一筆獨立發票，不覆寫單筆登錄表單 =====
 let batchRows=[], batchBusy=false, batchURLs=[];
+// 辨識進行中使用者可以切去別的頁面做事（使用者 2026-12-04「在辨識中，也在簽呈的其他頁面操作，進行其他工作」）：
+// 批次清單那一頁看得到嗎（發票頁沒被藏起來、而且在批次畫面）。看不到的時候，辨識途中不重畫清單（每張做完都重組整份 HTML 再重新綁事件），標記「有變動」，回到這一頁時（batchViewSync）再畫一次
+let batchRenderDirty=false;
+const batchViewShown=()=>{const e=$('entry'),b=$('batchMode');return !!e&&!!b&&!e.classList.contains('hide')&&!b.classList.contains('hide')};
 const batchKeys=['invoiceDate','invoiceNo','vendor','taxId','amount'];
 const safeVal=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 function disposeBatchURLs(){batchURLs.forEach(u=>URL.revokeObjectURL(u));batchURLs=[]}
@@ -3845,6 +3891,8 @@ function qjCtxBatch(r){return qjCtx({purposeText:r?.values?.description,vendor:r
 function qjRefreshBatchLine(bi,k){const r=batchRows[bi],line=r?.claim.items[k],host=document.querySelector(`[data-qj-host="b${bi}-${k}"]`);if(host&&line)host.innerHTML=r.saved?'':qjStripHtml(line,qjCtxBatch(r),`data-qj-b="${bi}" data-qj-line="${k}"`)}
 function qjRefreshBatchCard(bi){(batchRows[bi]?.claim.items||[]).forEach((_,k)=>qjRefreshBatchLine(bi,k))}
 function renderBatch(){
+ if(batchBusy&&!batchViewShown()){batchRenderDirty=true;return}   // 辨識中、使用者在別的頁面：看不到就先不畫，回到這一頁再畫
+ batchRenderDirty=false;
  const root=el('batchTable');
  if(!batchRows.length){root.innerHTML='';return}
  const departments=window.companyDepartments||[];
@@ -4044,20 +4092,43 @@ function batchFirstToCheck(rows){
  const c=rows.findIndex(r=>!r.error&&!r.dupCancelled);return c>=0?c:0;
 }
 // ===BATCHDONE-END
-function batchNotifyDone(){
- const dlg=el('batchDoneDialog');if(!dlg||!batchRows.length)return;
- el('batchDoneBody').innerHTML=batchDoneHTML(batchDoneSummary(batchRows),esc);
- el('batchDoneGo').style.display=batchDoneSummary(batchRows).ready?'':'none';   // 沒有可確認的就只留「先關閉」
- try{if(!dlg.open)dlg.showModal()}catch(e){}
- if(document.hidden&&!window.__doneTitle){const t0=document.title;window.__doneTitle=t0;document.title='✅ 辨識完成｜'+t0;const clr=()=>{if(!document.hidden){document.title=window.__doneTitle||t0;window.__doneTitle=null;document.removeEventListener('visibilitychange',clr)}};document.addEventListener('visibilitychange',clr)}   // 分頁在背景：標題提醒
+// ===== 🔎 辨識進行中、辨識完成的小提示（使用者 2026-12-04「在辨識中，也在簽呈的其他頁面操作，進行其他工作」）=====
+// 使用者可以在辨識的 30 分鐘裡去別的頁面（簽呈、請購單…）做事：在別頁時右下角顯示「辨識中 3/11」（點了回到發票頁）；
+// 辨識完成時如果人不在發票頁，不跳「全部完成」對話框（showModal 會搶走鍵盤焦點、蓋住正在填的表單，按 Enter／空白鍵還會直接觸發「開始確認」把人帶走），改成同一個小提示變成「辨識完成」，等人自己點。
+let batchFloatState=null;   // null＝沒有；{kind:'run'|'done',text}
+function batchFloatSync(){
+ const f=$('batchFloat');if(!f)return;
+ const away=!batchViewShown();
+ if(!away&&batchFloatState&&batchFloatState.kind==='done')batchFloatState=null;   // 人回到發票頁了：完成提示不用再顯示（說明在進度那一行）
+ if(!batchFloatState||!away){f.style.display='none';return}
+ $('batchFloatText').textContent=batchFloatState.text;
+ $('batchFloatGo').textContent=batchFloatState.kind==='done'?'回去確認':'回到辨識頁';
+ $('batchFloatClose').style.display=batchFloatState.kind==='done'?'':'none';
+ f.style.display='block';
 }
-el('batchDoneClose').addEventListener('click',()=>el('batchDoneDialog').close());
-el('batchDoneGo').addEventListener('click',()=>{
- el('batchDoneDialog').close();
+function batchFloatRun(done,total){batchFloatState={kind:'run',text:'🔎 發票辨識中：已完成 '+done+'/'+total+' 張。辨識在背景進行，可以繼續做別的事；請不要關閉或重新整理這個分頁。'};batchFloatSync()}
+function batchViewSync(){batchFloatSync();if(batchRenderDirty&&batchViewShown())renderBatch()}   // 切頁、切批次模式之後呼叫：小提示跟著顯示／隱藏、辨識途中沒畫的清單補畫
+window.batchViewSync=batchViewSync;
+function batchGoCheck(){   // 回到發票頁的批次畫面、捲到第一張要核對的
  try{if($('entry').classList.contains('hide')||$('batchMode').classList.contains('hide')){tab(entryMode==='ceo'?'ceoentry':'entry');setEntryMode('batch')}}catch(e){}   // 使用者可能已經切去別的頁
  const card=el('batch-card-'+batchFirstToCheck(batchRows))||el('batchTable');
  if(card&&card.scrollIntoView)card.scrollIntoView({block:'start',behavior:'smooth'});
-});
+}
+function batchNotifyDone(){
+ batchFloatState=null;batchFloatSync();
+ const dlg=el('batchDoneDialog');if(!dlg||!batchRows.length)return;
+ const sum=batchDoneSummary(batchRows);
+ el('batchDoneBody').innerHTML=batchDoneHTML(sum,esc);
+ el('batchDoneGo').style.display=sum.ready?'':'none';   // 沒有可確認的就只留「先關閉」
+ if(batchViewShown()){try{if(!dlg.open)dlg.showModal()}catch(e){}}
+ else{batchFloatState={kind:'done',text:'✅ 發票辨識完成：共 '+sum.total+' 張'+(sum.ready?'，要確認 '+sum.ready+' 張'+(sum.care.length?'（其中 '+sum.care.length+' 張有疑慮）':''):'，沒有可以確認的發票')+'。'};batchFloatSync()}
+ if(document.hidden&&!window.__doneTitle){const t0=document.title;window.__doneTitle=t0;document.title='✅ 辨識完成｜'+t0;const clr=()=>{if(!document.hidden){document.title=window.__doneTitle||t0;window.__doneTitle=null;document.removeEventListener('visibilitychange',clr)}};document.addEventListener('visibilitychange',clr)}   // 分頁在背景：標題提醒
+}
+el('batchDoneClose').addEventListener('click',()=>el('batchDoneDialog').close());
+el('batchDoneGo').addEventListener('click',()=>{el('batchDoneDialog').close();batchGoCheck()});
+// 右下角小提示的按鈕：「回去確認」「回到辨識頁」都是回到發票頁的批次畫面（辨識完成的另外關掉提示）
+el('batchFloatGo').addEventListener('click',()=>{const done=batchFloatState&&batchFloatState.kind==='done';if(done)batchFloatState=null;batchGoCheck();batchViewSync()});
+el('batchFloatClose').addEventListener('click',()=>{batchFloatState=null;batchFloatSync()});
 // ===== 匯入檢查完就先有發票編號（使用者 2026-11-19：「我要在匯入的時候就有編號了，因為匯入的時候檢查完就會在發票寫上編號」）=====
 // 編號要先寫在紙本發票上，所以辨識完、還沒存檔就要有號碼：向雲端後端「預留」N 個編號（serialReserve），每張發票記在 r.serialNo／r.serialYm、顯示在標題旁；
 // 之後按「儲存勾選項目為草稿」或「送出簽核」，存檔時帶 serialClaim 認領這個號碼（後端確認預留過、沒被用掉才採用）。沒存的預留號碼會空著（可能已經寫在紙本上，不重用）。
@@ -4079,17 +4150,19 @@ el('batchReset').addEventListener('click',resetBatch);
 $('batchTable').addEventListener('click',e=>{const cb=e.target.closest('[data-cand-code]');if(!cb)return;const td=cb.closest('td'),n=td&&td.querySelector('[data-bci]');if(!n)return;const r=batchRows[+n.dataset.bci],line=r&&r.claim.items[+n.dataset.bline];if(line)applyLedgerCandidate(line,cb,td)});
 // 對同一張影像使用不同的增強方式；先快速辨識，僅缺欄位才增加 OCR 次數。
 async function prepareVariant(source,variant){
- const bitmap=source instanceof HTMLCanvasElement?source:await createImageBitmap(source);
- const w=bitmap.width,h=bitmap.height,scale=Math.min(3,Math.max(1,2200/Math.max(w,h)));
+ const own=!(source instanceof HTMLCanvasElement)&&!(typeof ImageBitmap!=='undefined'&&source instanceof ImageBitmap);   // 圖檔才要自己解碼、自己放掉；畫布或已解碼好的圖（recognizeOne 的共用底圖）由呼叫的人管
+ const bitmap=own?await createImageBitmap(source):source;
+ const w=bitmap.width,h=bitmap.height,scale=ocrScaleFor(w,h,ocrMaxSide());   // 長邊超過上限（預設 2600）就縮小，見 OCR-POOL 區塊的說明
  const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+ if(scale<1)ctx.imageSmoothingQuality='high';
  ctx.filter=variant==='soft'?'grayscale(1) contrast(1.25) brightness(1.12)':variant==='sharp'?'grayscale(1) contrast(2.0)':'none';
  ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);ctx.filter='none';
  if(variant==='binary'){
   const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);const d=pixels.data;
   for(let i=0;i<d.length;i+=4){let lum=(d[i]*.299+d[i+1]*.587+d[i+2]*.114);let v=lum>165?255:0;d[i]=d[i+1]=d[i+2]=v;}ctx.putImageData(pixels,0,0);
  }
- if(bitmap!==source&&bitmap.close)bitmap.close();return canvas;
+ if(own&&bitmap.close)bitmap.close();return canvas;
 }
 function countFields(v){return batchKeys.filter(k=>v[k]!==undefined&&v[k]!==null&&v[k]!==''&&!(k==='amount'&&!(Number(v[k])>0))).length}
 function mergeRecognized(primary,candidate){
@@ -4141,13 +4214,13 @@ async function recognizeOne(file,force=false){
  const cn=force?null:cloudReceiptNote(file);   // ☁ 收據／證明且雲端已經用 Google 先讀好文字：用那份文字，不跑本機三輪文字辨識（手動「重新辨識」＝force 一律照舊跑本機）
  const source=cn?null:await loadImage(file);
  const variants=['soft','sharp','binary'];
- const rounds=[],raw=[],errors=[];
+ const rounds=[],raw=[],errors=[];let base=null;   // base：三輪共用的底圖（只解碼一次、太大就縮到上限）；PDF（已經是畫布）與雲端文字不需要
  // 三輪文字辨識同時跑：每一輪各自向引擎池借一個閒置的引擎（沒有閒置的就排隊）。原本一張照片要在同一個引擎上依序跑完 3 輪，批量小（1～3 張）時其他引擎閒著；現在最快縮短到約 1/3，辨識結果與順序不變（rounds 仍依第 1、2、3 輪排列）
  const runRound=async idx=>{
   const mode=variants[idx];let canvas=null,ent=null;
   try{
    ent=await acquireOcrWorker();const w=ent.w;
-   canvas=await prepareVariant(source,mode);
+   canvas=await prepareVariant(base||source,mode);
    await w.setParameters({tessedit_pageseg_mode:idx===1?'11':'3'});
    const txt=(await w.recognize(canvas)).data.text||'';
    return {idx,mode,txt};
@@ -4156,9 +4229,10 @@ async function recognizeOne(file,force=false){
  };
  if(cn){rounds.push({data:extractInvoice(cn.t),text:cn.t});raw.push('【雲端 Google 文字辨識（先讀好的備註）】\n'+cn.t)}
  else try{
+  if(source&&!(source instanceof HTMLCanvasElement)){try{base=await ocrBase(source,ocrMaxSide())}catch(e){console.warn('辨識用底圖建立失敗，三輪各自解碼',e);base=null}}
   const outs=await Promise.all(variants.map((_,i)=>runRound(i)));
   outs.forEach(o=>{if(o.err){errors.push(o.err);raw.push(`【${o.mode} 辨識錯誤】${o.err.message||o.err}`)}else{raw.push(`【第${o.idx+1}輪 ${o.mode}】\n${o.txt}`);rounds.push({data:extractInvoice(o.txt),text:o.txt})}});
- }finally{if(source instanceof HTMLCanvasElement){source.width=0;source.height=0}}
+ }finally{ocrBaseFree(base);base=null;if(source instanceof HTMLCanvasElement){source.width=0;source.height=0}}
  if(!rounds.length)throw errors[0]||Error('辨識模組未回傳文字');
  // 合併原文用於補回分行標籤，但其擷取只補空值，不參與投票，避免把同一證據重複計票。
  const decision=selectCrossChecked(rounds),combined=extractInvoice(rounds.map(r=>r.text).join('\n'));
@@ -4205,7 +4279,7 @@ el('batchScan').addEventListener('click',async()=>{
  {const bid=Date.now();batchRows.forEach(r=>r.bid=bid)}   // 這一批的編號（還原時依批次與順序排）
  batchURLs=files.map(f=>f.type.startsWith('image/')?URL.createObjectURL(f):'');renderBatch();
  ocrCapLimit=0;ocrWarmCancel();let doneN=0;const running=new Set(),laneN=ocrPoolMax()+1;btStart(files.length,laneN);const earlyDup=makeEarlyDup((a,b)=>InvCloud.call(a,b),dupNorm);
- const progress=()=>batchProgress(`已完成 ${doneN}/${files.length} 張${running.size?'；辨識中：第 '+[...running].sort((a,b)=>a-b).map(x=>x+1).join('、')+' 張':''}（最多同時辨識 ${laneN} 張，請勿關閉網頁）`);
+ const progress=()=>{batchProgress(`已完成 ${doneN}/${files.length} 張${running.size?'；辨識中：第 '+[...running].sort((a,b)=>a-b).map(x=>x+1).join('、')+' 張':''}（最多同時辨識 ${laneN} 張；辨識在背景進行，可以切到其他頁面做別的事，請不要關閉或重新整理這個分頁）`);batchFloatRun(doneN,files.length)};
  const scanRow=async i=>{
   const r=batchRows[i];running.add(i);progress();btRow(i,'start');
   try{
